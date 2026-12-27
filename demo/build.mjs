@@ -1,7 +1,7 @@
 // Materialize the real API responses in a disposable local D1. Only JSON ships.
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { createWorker, seedWork } from "../tests/worker/harness.mjs";
+import { bundleModule, createWorker, seedWork } from "../tests/worker/harness.mjs";
 
 const books = [
   ["alice", "Alice’s Adventures in Wonderland", "Lewis Carroll", "Fantasy", 12,
@@ -12,6 +12,7 @@ const books = [
     "Elizabeth Bennet has made up her mind about Mr Darcy. A letter gives her reason to reconsider."],
 ];
 
+const { coverBytes, coverKey, renderCoverSvg } = await bundleModule("src/worker/cover.ts");
 const worker = await createWorker();
 const pages = {};
 async function capture(path) {
@@ -32,6 +33,9 @@ try {
     if (chapters.length !== count || chapters.some(c => !c.body)) throw new Error(slug);
     await seedWork(worker.db, { slug, title, author, summary, tags: ["Classics", tag], chapters,
       now: "2026-01-01T00:00:00.000Z" });
+    const key = coverKey(slug);
+    pages[`/api/media/${key}`] = renderCoverSvg(await coverBytes(slug), { title, author, kind: "novel" });
+    await worker.db.prepare("UPDATE works SET cover_r2_key = ? WHERE slug = ?").bind(key, slug).run();
     const path = `/api/works/${slug}`;
     await capture(path);
     for (const chapter of chapters) {

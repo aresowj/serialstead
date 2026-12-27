@@ -39,6 +39,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.DEMO_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.DEMO_CLOUDFLARE_ACCOUNT_ID }}
+          DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}
           WORKER_NAME: ${{ vars.WORKER_NAME }}
           APP_NAME: ${{ vars.APP_NAME }}
         run: |
@@ -47,9 +48,8 @@ jobs:
             echo "::warning::Demo credentials missing. Skipping publish."
             exit 0
           fi
-          [[ "$WORKER_NAME" == serialstead-demo && -n "$APP_NAME" ]]
-          npx wrangler deploy --config wrangler.demo.json --name "$WORKER_NAME" --var "APP_NAME:$APP_NAME" | tee deploy.log
-          url=$(grep -Eo 'https://serialstead-demo\.[a-z0-9-]+\.workers\.dev' deploy.log | head -1)
+          bash demo/deploy.sh
+          url="https://$DEPLOY_HOSTNAME"
           echo "Demo URL: $url" >> "$GITHUB_STEP_SUMMARY"
           curl -fsS --retry 5 --retry-all-errors "$url/api/works" | jq -e '.items | length == 3'
           [[ "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$url/api/import")" == 403 ]]

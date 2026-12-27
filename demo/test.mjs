@@ -21,6 +21,9 @@ test("guests can open the library, create and import UI, search and read", async
   const { items } = await (await request("/api/works")).json();
   assert.deepEqual(items.map(w => w.chapterCount), [12, 29, 61]);
   for (const work of items) {
+    const cover = await request(work.coverUrl);
+    assert.match(cover.headers.get("content-type"), /^image\/svg\+xml/);
+    assert.match(await cover.text(), /<svg /);
     const chapter = await (await request(`/api/works/${work.slug}/chapters/1`)).json();
     assert.ok(chapter.body.length > 500);
   }

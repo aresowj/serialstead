@@ -56,6 +56,14 @@ app.get("/api/works/:slug/chapters/:id/versions/1", c => {
 
 app.get("/api/works/:slug/bookmarks", c => c.json({ items: [] }));
 app.get("/api/works/:slug/chapters/:id/bookmarks", c => c.json({ items: [] }));
+app.get("/api/media/covers/:file", c => {
+  const svg = pages[c.req.path];
+  if (typeof svg !== "string") return apiError(404, "not_found", "Unknown cover");
+  return new Response(svg, { headers: {
+    "Content-Type": "image/svg+xml; charset=utf-8",
+    "X-Library-CSP": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  } });
+});
 app.get("/api/*", c => Object.hasOwn(pages, c.req.path)
   ? c.json(pages[c.req.path]) : apiError(404, "not_found", "Unknown demo resource"));
 app.get("*", c => c.env.ASSETS.fetch(c.req.raw));

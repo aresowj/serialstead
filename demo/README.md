@@ -1,6 +1,6 @@
 # Public read-only demo
 
-The separate Worker serves the UI and an immutable library on workers.dev.
+The separate Worker serves the UI and an immutable library on a custom domain.
 Only GET and HEAD are accepted. It has no D1, R2, AI or cron bindings.
 The build uses the integration harness to populate temporary local D1 and
 capture JSON. Search uses literal substring matching. Browser preferences
@@ -16,9 +16,11 @@ node --test demo/test.mjs
 npx wrangler dev --config wrangler.demo.json
 ```
 
-The GitHub environment `demo` uses `WORKER_NAME=serialstead-demo` and
-`APP_NAME=Serialstead Demo`. Use an account with a workers.dev subdomain
-and a Workers Scripts edit token. The workflow uses separate secret names
+The GitHub environment `demo` uses `WORKER_NAME=serialstead-demo`,
+`APP_NAME=Serialstead Demo` and `DEPLOY_HOSTNAME` (a bare serialstead-demo subdomain).
+Use a token with Workers Scripts edit and Zone read permissions for the
+account hosting that zone. For a local deployment, export these variables
+and run `bash demo/deploy.sh` after building the library. The workflow uses separate secret names
 to avoid falling back to production credentials.
 
 ```sh
