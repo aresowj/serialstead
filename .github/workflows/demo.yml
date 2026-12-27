@@ -2,6 +2,9 @@ name: demo
 
 on:
   workflow_dispatch:
+  schedule:
+    # Refresh the demo daily so it cannot drift from main.
+    - cron: "17 4 * * *"
   push:
     branches: [main]
     paths:
