@@ -160,3 +160,7 @@ covered by the code license. The project provides no public sharing or
 licensing mechanism for that content and no way to expose it beyond the
 Cloudflare Access policy you configure. You are responsible for having the
 right to store and read everything you import.
+
+## Public demo
+
+See the [read-only demo setup](demo/README.md) for local preview, GitHub deployment and sample novel sources.

@@ -87,7 +87,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "Cross-Origin-Resource-Policy": "same-origin",
 };
 
-function withSecurityHeaders(res: Response): Response {
+export function withSecurityHeaders(res: Response): Response {
   const headers = new Headers(res.headers);
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.set(k, v);
   // Routes that serve untrusted media may need a stricter, route-specific CSP.
@@ -112,15 +112,16 @@ app.get("/robots.txt", (c) =>
 );
 
 // ---- HTML shell routes (SPA) -------------------------------------------------
-const SHELL_ROUTES = ["/", "/library", "/bookmarks", "/search", "/import", "/settings", "/w/:slug", "/w/:slug/:chapter"];
+export const SHELL_ROUTES = ["/", "/library", "/bookmarks", "/search", "/import", "/settings", "/w/:slug", "/w/:slug/:chapter"];
 
-async function renderShell(c: Context<AppEnv>): Promise<Response> {
+export async function renderShell(c: Context<AppEnv>, demo = false): Promise<Response> {
   const url = new URL(c.req.url);
   const asset = await c.env.ASSETS.fetch(new Request(new URL("/index.html", url), { headers: c.req.raw.headers }));
   if (asset.status !== 200) {
     return new Response("UI build missing. Run `npm run build:ui`.", { status: 500 });
   }
   let html = await asset.text();
+  if (demo) html = html.replace("<html ", "<html data-demo ");
   const appName = escapeHtml(c.env.APP_NAME || "Serialstead");
   html = html.replaceAll("%APP_NAME%", appName).replaceAll("%APP_TITLE%", escapeHtml(c.env.APP_NAME || "Serialstead"));
   return new Response(html, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });

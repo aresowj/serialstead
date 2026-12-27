@@ -32,3 +32,9 @@ jobs:
       - run: npx tsc --noEmit
 
       - run: npm test
+
+      - name: Verify public demo
+        run: |
+          node demo/build.mjs
+          node --test demo/test.mjs
+          npx wrangler deploy --dry-run --config wrangler.demo.json

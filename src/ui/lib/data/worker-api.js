@@ -1,3 +1,4 @@
+import { isDemo, demoNotice } from "../demo.js";
 /** Worker HTTP transport for the UI data-source seam. */
 
 import { t } from "../i18n.js";
@@ -23,6 +24,10 @@ function offlineMessage(method, path) {
 }
 
 export async function request(method, path, body, options) {
+  if (isDemo() && method !== "GET") {
+    if (path.startsWith("/api/progress/")) return null;
+    throw new ApiError(403, "read_only", demoNotice);
+  }
   const headers = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const init = {

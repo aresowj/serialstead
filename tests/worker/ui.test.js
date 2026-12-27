@@ -3262,3 +3262,20 @@ test("reader: a saved photo opens with its prompt and offers Regenerate and Remo
     cleanup();
   }
 });
+
+test("demo lets guests inspect creation and import without enabling submissions", async (t) => {
+  document.documentElement.setAttribute("data-demo", "");
+  t.after(() => document.documentElement.removeAttribute("data-demo"));
+  document.body.innerHTML = '<div id="app"></div><div id="toast-region"></div>';
+  const app = document.querySelector("#app");
+  const button = label => [...document.querySelectorAll("button")].find(b => b.textContent === label);
+  await renderHome(app, { prefs: loadPrefs() });
+  app.querySelector('[aria-label="New work"]').click();
+  assert.equal(button("Create").disabled, true);
+  button("Cancel").click();
+  await renderImport(app, { prefs: loadPrefs() });
+  assert.equal(app.querySelector('input[type="file"]').disabled, true);
+  assert.equal(button("Fetch").disabled, true);
+  assert.equal(button("Crawl chapters").disabled, true);
+  assert.ok(app.querySelector("textarea"));
+});
