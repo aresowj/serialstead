@@ -76,6 +76,7 @@ Variables:
 | `ACCESS_AUD` | 64-character hex Application Audience tag |
 | `DATABASE_ID` | UUID printed by `wrangler d1 create library` |
 | `R2_BUCKET_NAME` | bucket name from step 3 |
+| `WORKER_NAME` | Worker to create or update, e.g. `serialstead-personal` |
 | `DEPLOY_HOSTNAME` | bare custom hostname, e.g. `library.example.com` (no scheme or path) |
 
 Secrets:
@@ -87,7 +88,7 @@ Secrets:
 - `CLI_TOKEN` — optional shared secret for CLI/API automation. It is a bearer
   secret, never a variable: the workflow uploads it with `wrangler secret put`
   after deploying. For a deployed Worker outside CI, run
-  `npx wrangler secret put CLI_TOKEN`.
+  `npx wrangler secret put CLI_TOKEN --config wrangler.deploy.jsonc` after deploying the intended profile.
 
 ## 6. Local development
 
@@ -105,13 +106,13 @@ stay `"false"` on deployed Workers. `npm run dev` rebuilds the UI and starts
 ## 7. Render the deploy config locally
 
 The committed `wrangler.jsonc` holds placeholders; `scripts/deploy_config.py`
-substitutes the real binding ids and route. Provide the five deploy values either
+substitutes the Worker name, binding ids and route. Provide the six deploy values either
 as environment variables or in a gitignored `.deploy.vars` (environment wins):
 
 ```bash
-cp .deploy.vars.example .deploy.vars   # fill in the five values
+cp .deploy.vars.example .deploy.vars   # fill in the six values
 # or: export ACCESS_TEAM_DOMAIN=... ACCESS_AUD=... DATABASE_ID=... \
-#            R2_BUCKET_NAME=... DEPLOY_HOSTNAME=...
+#            R2_BUCKET_NAME=... DEPLOY_HOSTNAME=... WORKER_NAME=...
 npm run config:check
 npm run config:render                  # writes gitignored wrangler.deploy.jsonc
 ```
@@ -121,6 +122,27 @@ multiple local profiles, put the values in `.deploy.vars.<env>` (gitignored)
 and run commands with `DEPLOY_ENV=<env>`, e.g.
 `DEPLOY_ENV=work npm run deploy`. Optional `APP_NAME`, `APP_SHORT_NAME`, and
 `DEV_BYPASS_ACCESS=false` keys are also accepted and rendered into the config.
+
+### Multiple instances in one Cloudflare account
+
+Every deploy requires an explicit `WORKER_NAME`. To update the original Worker,
+set `WORKER_NAME=serialstead` locally and set the GitHub Actions repository
+variable `WORKER_NAME` to `serialstead` for deploys and backups. Choosing a
+name already in use updates that Worker, even if the hostname differs.
+
+Copy `.deploy.vars.example` to each profile and fill in all six values.
+Use 1–63 lowercase letters, digits or hyphens, starting and ending with a
+letter or digit. Give each instance its own hostname, Access application
+and audience, D1 database and R2 bucket to keep its data separate.
+
+| Profile | Worker name | Deploy command |
+| --- | --- | --- |
+| `.deploy.vars.personal` | `serialstead-personal` | `DEPLOY_ENV=personal npm run deploy` |
+| `.deploy.vars.family` | `serialstead-family` | `DEPLOY_ENV=family npm run deploy` |
+
+Unset exported deploy variables before switching profiles because they override
+the file. Run deploys one at a time per checkout since they share
+`wrangler.deploy.jsonc`. Check the target with `DEPLOY_ENV=personal npm run config:check`.
 
 ## 8. Deploy
 

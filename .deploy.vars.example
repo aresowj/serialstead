@@ -5,7 +5,7 @@
 # A non-empty environment variable beats this file, which beats the
 # placeholders committed in wrangler.jsonc. Allowed keys:
 #   required: ACCESS_TEAM_DOMAIN, ACCESS_AUD, DATABASE_ID, R2_BUCKET_NAME,
-#             DEPLOY_HOSTNAME
+#             DEPLOY_HOSTNAME, WORKER_NAME
 #   optional: APP_NAME, APP_SHORT_NAME, DEV_BYPASS_ACCESS (must be false)
 
 # Zero Trust team host (*.cloudflareaccess.com), no scheme/path/trailing slash.
@@ -16,6 +16,8 @@ ACCESS_AUD=
 DATABASE_ID=
 # R2 bucket name.
 R2_BUCKET_NAME=
+# Choose a unique name per instance. Use serialstead to update the original Worker.
+WORKER_NAME=
 # Bare deploy hostname (no scheme, no path, no trailing slash), e.g. books.example.org.
 DEPLOY_HOSTNAME=
 

@@ -49,6 +49,7 @@ jobs:
           ACCESS_AUD: ${{ vars.ACCESS_AUD }}
           DATABASE_ID: ${{ vars.DATABASE_ID }}
           R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+          WORKER_NAME: ${{ vars.WORKER_NAME }}
           DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}
         run: |
           set -euo pipefail
@@ -67,6 +68,7 @@ jobs:
           [ -z "${ACCESS_AUD:-}" ]         && missing+=("var ACCESS_AUD")
           [ -z "${DATABASE_ID:-}" ]        && missing+=("var DATABASE_ID")
           [ -z "${R2_BUCKET_NAME:-}" ]     && missing+=("var R2_BUCKET_NAME")
+          [ -z "${WORKER_NAME:-}" ]        && missing+=("var WORKER_NAME")
           [ -z "${DEPLOY_HOSTNAME:-}" ]    && missing+=("var DEPLOY_HOSTNAME")
           if [ ${#missing[@]} -gt 0 ]; then
             echo "::error::Missing repository configuration: ${missing[*]}"
@@ -116,6 +118,7 @@ jobs:
           ACCESS_AUD: ${{ vars.ACCESS_AUD }}
           DATABASE_ID: ${{ vars.DATABASE_ID }}
           R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+          WORKER_NAME: ${{ vars.WORKER_NAME }}
           DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}
         run: |
           set -euo pipefail

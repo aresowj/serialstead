@@ -45,6 +45,7 @@ jobs:
           ACCESS_AUD: ${{ vars.ACCESS_AUD }}
           DATABASE_ID: ${{ vars.DATABASE_ID }}
           R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+          WORKER_NAME: ${{ vars.WORKER_NAME }}
           DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
@@ -64,6 +65,7 @@ jobs:
           [ -z "${ACCESS_TEAM_DOMAIN:-}" ] && missing+=("var ACCESS_TEAM_DOMAIN")
           [ -z "${ACCESS_AUD:-}" ] && missing+=("var ACCESS_AUD")
           [ -z "${DATABASE_ID:-}" ] && missing+=("var DATABASE_ID")
+          [ -z "${WORKER_NAME:-}" ] && missing+=("var WORKER_NAME")
           [ -z "${DEPLOY_HOSTNAME:-}" ] && missing+=("var DEPLOY_HOSTNAME")
           if [ "${{ inputs.mode }}" != "d1" ] && [ -z "${R2_BUCKET_NAME:-}" ]; then
             missing+=("var R2_BUCKET_NAME")
@@ -92,6 +94,7 @@ jobs:
           ACCESS_AUD: ${{ vars.ACCESS_AUD }}
           DATABASE_ID: ${{ vars.DATABASE_ID }}
           R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+          WORKER_NAME: ${{ vars.WORKER_NAME }}
           DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}
         run: python3 scripts/deploy_config.py
 

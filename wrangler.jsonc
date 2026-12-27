@@ -1,5 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
+  // Local default. Full deploys require an explicit WORKER_NAME.
   "name": "serialstead",
   // Never expose the *.workers.dev hostname; only the Access-gated custom domain.
   "workers_dev": false,
@@ -59,7 +60,7 @@
     "DEV_BYPASS_ACCESS": "false"
     // NOTE: CLI_TOKEN is deliberately NOT here. It is a bearer secret and lives
     // only in Cloudflare, never in this file:
-    //   npx wrangler secret put CLI_TOKEN          # deployed Worker (CI does this)
+    //   npx wrangler secret put CLI_TOKEN --config wrangler.deploy.jsonc  # deployed Worker (CI does this)
     //   echo 'CLI_TOKEN=...' >> .dev.vars          # local `wrangler dev`
     // An empty `"CLI_TOKEN": ""` var is worse than nothing: it deploys a
     // plain-text binding that shadows the secret, so the Worker sees "" and
