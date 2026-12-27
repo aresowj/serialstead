@@ -36,6 +36,7 @@ from deploy_config import (  # noqa: E402
 
 SRC = ROOT / "wrangler.jsonc"
 GOOD_ENV = {
+    "WORKER_NAME": "serialstead-personal",
     "ACCESS_TEAM_DOMAIN": "myteam.cloudflareaccess.com",
     "ACCESS_AUD": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "DATABASE_ID": "11111111-2222-3333-4444-555555555555",
@@ -77,7 +78,7 @@ class ValidateTests(unittest.TestCase):
     def test_reports_every_missing_variable(self):
         with self.assertRaises(DeployConfigError) as ctx:
             validate({"ACCESS_TEAM_DOMAIN": "team.cloudflareaccess.com"})
-        for name in ("ACCESS_AUD", "DATABASE_ID", "R2_BUCKET_NAME", "DEPLOY_HOSTNAME"):
+        for name in ("ACCESS_AUD", "DATABASE_ID", "R2_BUCKET_NAME", "DEPLOY_HOSTNAME", "WORKER_NAME"):
             self.assertIn(name, str(ctx.exception))
 
     def test_aud_must_be_64_hex(self):
@@ -140,6 +141,17 @@ class ValidateTests(unittest.TestCase):
                 validate(dict(GOOD_ENV, DEPLOY_HOSTNAME=bad))
             self.assertIn("DEPLOY_HOSTNAME", str(ctx.exception))
 
+    def test_worker_target_must_be_explicit(self):
+        for name in ("", " ", "-bad", "bad-", "a/b", "a.b", "a" * 64):
+            with self.subTest(name=name), self.assertRaisesRegex(DeployConfigError, "WORKER_NAME"):
+                render(SRC, dict(GOOD_ENV, WORKER_NAME=name))
+        env = GOOD_ENV.copy()
+        del env["WORKER_NAME"]
+        with self.assertRaisesRegex(DeployConfigError, "WORKER_NAME"):
+            render(SRC, env)
+        env["WORKER_NAME"] = "serialstead"
+        self.assertEqual(parse_jsonc(render(SRC, env))["name"], "serialstead")
+
     def test_refuses_a_workers_dev_hostname(self):
         with self.assertRaises(DeployConfigError) as ctx:
             validate(dict(GOOD_ENV, DEPLOY_HOSTNAME="lib.workers.dev"))
@@ -158,7 +170,7 @@ class RenderTests(unittest.TestCase):
 
     def test_preserves_everything_else(self):
         data = parse_jsonc(render(SRC, GOOD_ENV))
-        self.assertEqual(data["name"], "serialstead")
+        self.assertEqual(data["name"], GOOD_ENV["WORKER_NAME"])
         self.assertFalse(data["workers_dev"])
         self.assertFalse(data["preview_urls"])
         self.assertTrue(data["assets"]["run_worker_first"])
@@ -353,13 +365,13 @@ class LoadInputsTests(TempWorkspace):
             load_inputs({"DEPLOY_ENV": "../evil"}, self.root)
         self.assertIn("DEPLOY_ENV", str(ctx.exception))
 
-    def test_unknown_key_errors_naming_the_allowed_five(self):
+    def test_unknown_key_errors_naming_the_allowed_keys(self):
         self.write_vars("NOT_A_DEPLOY_KEY=oops\n")
         with self.assertRaises(DeployConfigError) as ctx:
             load_inputs({}, self.root)
         message = str(ctx.exception)
         self.assertIn("NOT_A_DEPLOY_KEY", message)
-        for name in ("ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "DATABASE_ID", "R2_BUCKET_NAME", "DEPLOY_HOSTNAME"):
+        for name in ("ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "DATABASE_ID", "R2_BUCKET_NAME", "DEPLOY_HOSTNAME", "WORKER_NAME"):
             self.assertIn(name, message)
 
     def test_cli_token_is_refused(self):
@@ -646,10 +658,10 @@ class CommittedConfigTests(unittest.TestCase):
         self.assertIn(".deploy.vars.*", patterns)
         self.assertIn("!.deploy.vars.example", patterns)
 
-    def test_deploy_vars_example_documents_the_five_keys(self):
+    def test_deploy_vars_example_documents_the_required_keys(self):
         text = (ROOT / ".deploy.vars.example").read_text(encoding="utf-8")
         self.assertIn("# Copy to .deploy.vars for local deploys; the environment always wins.", text)
-        for name in ("ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "DATABASE_ID", "R2_BUCKET_NAME", "DEPLOY_HOSTNAME"):
+        for name in ("ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "DATABASE_ID", "R2_BUCKET_NAME", "DEPLOY_HOSTNAME", "WORKER_NAME"):
             with self.subTest(key=name):
                 self.assertIn(name + "=", text)
         self.assertIn("Never put CLI_TOKEN here", text)
@@ -718,6 +730,8 @@ class WorkflowContractTests(unittest.TestCase):
             with self.subTest(workflow=name):
                 text = self.workflow(name)
                 self.assertIn('[ -z "${DEPLOY_HOSTNAME:-}" ]', text)
+                self.assertIn('missing+=("var WORKER_NAME")', text)
+                self.assertGreaterEqual(text.count("WORKER_NAME: ${{ vars.WORKER_NAME }}"), 2)
                 self.assertIn('missing+=("var DEPLOY_HOSTNAME")', text)
                 self.assertGreaterEqual(text.count("DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}"), 2)
                 start = text.index("Render deploy config")

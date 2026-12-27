@@ -7,12 +7,13 @@ Wrangler accepts ordinary variables on the command line (`--var`), but it has
 committed `wrangler.jsonc` therefore holds placeholders, and this substitutes
 the real values:
 
+    WORKER_NAME     -> name
     DATABASE_ID     -> d1_databases[0].database_id
     R2_BUCKET_NAME  -> r2_buckets[0].bucket_name
     DEPLOY_HOSTNAME -> routes[0].pattern
 
 It also validates the two Access values that are passed via `--var`, so one
-script gates every deploy input (five required keys, plus optional APP_NAME,
+script gates every deploy input (six required keys, plus optional APP_NAME,
 APP_SHORT_NAME, and DEV_BYPASS_ACCESS which must stay false), and it refuses to
 emit a config that must not ship (`DEV_BYPASS_ACCESS` on, or a `CLI_TOKEN`
 written into the file).
@@ -31,7 +32,7 @@ It has to live there: Wrangler resolves `main` and `assets.directory` relative t
 the config file's directory.
 
 Usage:
-    DATABASE_ID=... R2_BUCKET_NAME=... DEPLOY_HOSTNAME=... ACCESS_AUD=... ACCESS_TEAM_DOMAIN=... \\
+    WORKER_NAME=... DATABASE_ID=... R2_BUCKET_NAME=... DEPLOY_HOSTNAME=... ACCESS_AUD=... ACCESS_TEAM_DOMAIN=... \\
         python3 scripts/deploy_config.py
 
     # or copy .deploy.vars.example to .deploy.vars and fill it in
@@ -62,7 +63,7 @@ DATABASE_PLACEHOLDER = "00000000-0000-0000-0000-000000000000"
 BUCKET_PLACEHOLDER = "placeholder-media-bucket"
 ROUTE_PLACEHOLDER = "library.example.com"
 
-REQUIRED = ("ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "DATABASE_ID", "R2_BUCKET_NAME", "DEPLOY_HOSTNAME")
+REQUIRED = ("WORKER_NAME", "ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "DATABASE_ID", "R2_BUCKET_NAME", "DEPLOY_HOSTNAME")
 OPTIONAL = ("APP_NAME", "APP_SHORT_NAME", "DEV_BYPASS_ACCESS")
 ALLOWED = REQUIRED + OPTIONAL
 
@@ -212,7 +213,12 @@ def validate(env: dict) -> dict:
     if host_error:
         errors.append(host_error)
 
+    worker = env["WORKER_NAME"].strip()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", worker):
+        errors.append("WORKER_NAME must be 1-63 lowercase letters, digits or hyphens, with no leading or trailing hyphen")
+
     result = {
+        "worker": worker,
         "team": team,
         "aud": aud,
         "database_id": database_id,
@@ -290,6 +296,7 @@ def render(src: Path = DEFAULT_SRC, env: dict | None = None) -> str:
             "shadows the secret and silently disables token auth."
         )
 
+    text = _substitute_var(src, text, "name", values["worker"])
     return _substitute_var(
         src,
         _substitute_var(
@@ -312,7 +319,7 @@ def render(src: Path = DEFAULT_SRC, env: dict | None = None) -> str:
 
 
 def _substitute_var(src: Path, text: str, name: str, value: str | None) -> str:
-    """Replace the quoted value of a top-level `vars` key, when provided."""
+    """Replace the quoted value of a unique config key, when provided."""
     if value is None:
         return text
     pattern = rf'(?m)^([ \t]*"{re.escape(name)}"[ \t]*:[ \t]*)"(?:[^"\\]|\\.)*"'
@@ -406,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  d1:    {values['database_id']}", file=summary)
     print(f"  r2:    {values['bucket']}", file=summary)
     if not args.ids_only:
+        print(f"  worker: {values['worker']}", file=summary)
         print(f"  team:  {values['team']}", file=summary)
         print(f"  aud:   {values['aud'][:12]}…", file=summary)
         print(f"  host:  {values['host']}", file=summary)

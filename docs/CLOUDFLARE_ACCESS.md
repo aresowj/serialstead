@@ -39,13 +39,14 @@ These are not written into the committed `wrangler.jsonc`; they are passed to
 ```bash
 export ACCESS_TEAM_DOMAIN=myteam.cloudflareaccess.com   # NOT your deploy hostname
 export ACCESS_AUD=0123...your-64-char-aud...            # NOT the zone/account id
+export WORKER_NAME=serialstead-personal              # existing names update that Worker
 export DEPLOY_HOSTNAME=library.example.com              # bare host: no scheme, no path, no trailing slash
 npm run deploy
 ```
 
-Instead of exporting them, a gitignored `.deploy.vars` can hold the five deploy
+Instead of exporting them, a gitignored `.deploy.vars` can hold the six deploy
 values (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `DATABASE_ID`, `R2_BUCKET_NAME`,
-`DEPLOY_HOSTNAME`); a non-empty environment variable wins over `.deploy.vars`.
+`WORKER_NAME`, `DEPLOY_HOSTNAME`); a non-empty environment variable wins over `.deploy.vars`.
 
 Sanity check before deploying:
 
