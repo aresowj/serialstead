@@ -150,9 +150,10 @@ and local law when archiving anything; see
 
 ## License and content
 
-Code in this repository is licensed under the **GNU Affero General Public
-License v3.0 (AGPL-3.0)**; see [LICENSE](LICENSE). Copyright in the project
-itself is held collectively by its contributors — no individual is named here.
+Copyright © 2026 Weijie Ou and contributors.
+
+Serialstead is licensed under the GNU Affero General Public
+License v3.0 (AGPL-3.0). See [LICENSE](LICENSE) for details.
 
 Imported novels, articles, and notes remain your own content and are not
 covered by the code license. The project provides no public sharing or
