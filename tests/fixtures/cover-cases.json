@@ -1,0 +1,125 @@
+{
+  "_comment": "Golden covers for src/worker/cover.ts and scripts/lib/cover.py. digest = sha256 of the rendered SVG; scheme = first byte % 5, i.e. which artwork branch the seed pins. Regenerate only when the art is meant to change.",
+  "cases": [
+    {
+      "name": "latin-short",
+      "seed": "the-gatekeeper",
+      "title": "The Gatekeeper",
+      "author": "Ursula K. Le Guin",
+      "kind": "novel",
+      "scheme": 1,
+      "digest": "aa942c70a63359902e8f51ad8383926ad180bac7df3f59bfb80d16faa7eed778",
+      "bytes": 2301
+    },
+    {
+      "name": "latin-long",
+      "seed": "0f2a9c88b1e34d77a5c6b0d9e8f71234",
+      "title": "The Hitchhiker's Guide to the Galaxy",
+      "author": "Douglas Adams",
+      "kind": "novel",
+      "scheme": 2,
+      "digest": "5809132b99cf8ba23f11c804b486e1cb24ae3a0cc846a22b6e1717246d05cb32",
+      "bytes": 3730
+    },
+    {
+      "name": "cjk",
+      "seed": "wife-sewing",
+      "title": "妻子的縫紉課",
+      "author": "川上弘美",
+      "kind": "note",
+      "scheme": 3,
+      "digest": "eed33cfc6206b111b637aa0d6ce2d43c7dd2b78f67de470a1a78dc8be22ff4d6",
+      "bytes": 1787
+    },
+    {
+      "name": "cjk-long",
+      "seed": "da-shu-lie-zhuan",
+      "title": "大世界之树丛中的漫长旅途与不归的旅人",
+      "author": null,
+      "kind": "article",
+      "scheme": 3,
+      "digest": "9330ea221ba9d3a03ceb182885999fc207872e1f5dbae4fde61c603ec89529b7",
+      "bytes": 1900
+    },
+    {
+      "name": "no-author",
+      "seed": "seed-2",
+      "title": "Notes on Dijkstra",
+      "author": "",
+      "kind": "article",
+      "scheme": 3,
+      "digest": "9d6433c628609e74fb79cdc8cd4a206d25c7e52639188b4c496922db61adc9b9",
+      "bytes": 1936
+    },
+    {
+      "name": "needs-escaping",
+      "seed": "seed-3",
+      "title": "Tom & \"Jerry\" <3>",
+      "author": "A & B <c>",
+      "kind": "novel",
+      "scheme": 0,
+      "digest": "33028a933554387995b158739dc7064f7458d20bc06e68cd45249d06bb3999a0",
+      "bytes": 2623
+    },
+    {
+      "name": "control-chars",
+      "seed": "seed-4",
+      "title": "line\nbreak\tand\ttabs",
+      "author": "  spaced   author  ",
+      "kind": "note",
+      "scheme": 2,
+      "digest": "f52c70fe53fa26e06f599ba8ac72b87dac26f841bb9b1033b376a6e4380db416",
+      "bytes": 4180
+    },
+    {
+      "name": "empty-title",
+      "seed": "seed-5",
+      "title": "",
+      "author": null,
+      "kind": "bogus",
+      "scheme": 2,
+      "digest": "91db4e61e0a85a716a87c53f2229afe021e7fa0a63ef078d2b5f8b5330055683",
+      "bytes": 3218
+    },
+    {
+      "name": "nbsp",
+      "seed": "seed-6",
+      "title": "Café Noir",
+      "author": null,
+      "kind": "novel",
+      "scheme": 1,
+      "digest": "879b237368ec634a7dc9c0ec895c45c5ce4bf03dd6a04c9d75f7d256cd2b1840",
+      "bytes": 1985
+    },
+    {
+      "name": "emoji",
+      "seed": "seed-7",
+      "title": "Sun 🌖 Moon",
+      "author": "🐙 Octo",
+      "kind": "note",
+      "scheme": 1,
+      "digest": "a78b8493b218b490ab2a7d2c9f7369487004230bc379a1fd5f5b63124399eaa0",
+      "bytes": 2211
+    },
+    {
+      "name": "digits",
+      "seed": "seed-8",
+      "title": "12345678901234567890",
+      "author": "0",
+      "kind": "novel",
+      "scheme": 0,
+      "digest": "75a1da4165f0a223595da57027c98a7814c069ee0ae84d8be74fbc23682e8a04",
+      "bytes": 2247
+    },
+    {
+      "name": "one-char",
+      "seed": "Z",
+      "title": "Z",
+      "author": "Z",
+      "kind": "novel",
+      "scheme": 4,
+      "digest": "ed1886538646c5cdf7ff144db1dbe71d779b25a9e08ced1c32ffe46ac72f425a",
+      "bytes": 2125
+    }
+  ]
+}

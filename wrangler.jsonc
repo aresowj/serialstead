@@ -1,0 +1,121 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "serialstead",
+  // Never expose the *.workers.dev hostname; only the Access-gated custom domain.
+  "workers_dev": false,
+  // Disabling workers_dev does NOT disable Preview/Version URLs. They are public
+  // by default on older Wrangler versions, so turn them off explicitly. If you
+  // ever need previews, protect them with Access (Worker-level Access covers
+  // previews when you choose "All traffic").
+  "preview_urls": false,
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
+  "observability": {
+    "enabled": true
+  },
+
+  // The only public entry point. Cloudflare Access must gate this hostname.
+  // Placeholder, replaced from the DEPLOY_HOSTNAME environment variable at
+  // deploy time by scripts/deploy_config.py. Wrangler has no CLI flag for
+  // route patterns, so the only way to keep the real hostname out of the repo
+  // is to substitute it into a generated config. The committed value uses a
+  // reserved example host, so Cloudflare rejects it on deploy and an
+  // unrendered config can never go live.
+  "routes": [
+    { "pattern": "library.example.com", "custom_domain": true }
+  ],
+
+  "vars": {
+    // Set these to your own neutral values.
+    "APP_NAME": "Serialstead",
+    "APP_SHORT_NAME": "Serialstead",
+    // Zero Trust TEAM domain — NOT your custom hostname.
+    // It is the `<team-name>.cloudflareaccess.com` host shown in the Zero Trust
+    // dashboard, and it is the only host the Worker will fetch JWKS from.
+    // Host only: no scheme, no path, no trailing slash.
+    "ACCESS_TEAM_DOMAIN": "",
+    // Access application Audience (AUD) tag — a 64-char hex string.
+    // Zero Trust → Access → Applications → your app → Overview.
+    //
+    // Not a secret in the cryptographic sense: AUD is an identifier that ships in
+    // plaintext inside every Access JWT (the payload is base64, not encrypted) and
+    // appears in URLs/docs. Committing it is fine and is what makes a fresh clone
+    // deployable. Move it to `wrangler secret put ACCESS_AUD` only if you treat
+    // your application identifiers as sensitive or run a public repo.
+    //
+    // Security note: AUD is not what stops forged tokens — the RS256 signature
+    // check against your team JWKS is. A leaked AUD lets someone name your app in
+    // a token; it does not let them sign one.
+    "ACCESS_AUD": "",
+    // Local-development escape hatch. NEVER set to "true" on a deployed Worker.
+    "DEV_BYPASS_ACCESS": "false"
+    // NOTE: CLI_TOKEN is deliberately NOT here. It is a bearer secret and lives
+    // only in Cloudflare, never in this file:
+    //   npx wrangler secret put CLI_TOKEN          # deployed Worker (CI does this)
+    //   echo 'CLI_TOKEN=...' >> .dev.vars          # local `wrangler dev`
+    // An empty `"CLI_TOKEN": ""` var is worse than nothing: it deploys a
+    // plain-text binding that shadows the secret, so the Worker sees "" and
+    // token auth is silently disabled. scripts/deploy_config.py rejects any
+    // CLI_TOKEN entry for that reason.
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "library",
+      // Placeholder, replaced from the DATABASE_ID environment variable at
+      // deploy time (see `npm run config:render`). Wrangler has no CLI flag for
+      // binding ids, so the only way to keep the real one out of the repo is to
+      // substitute it into a generated config. The all-zero UUID is deliberate:
+      // it is a valid id, so `wrangler dev` works untouched, and Cloudflare
+      // rejects it on deploy, so an unrendered config can never go live.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Optional media / oversized-chapter storage. Never enable r2.dev public access.
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      // Placeholder, replaced from the R2_BUCKET_NAME environment variable.
+      // A syntactically valid name (buckets must be 3-63 chars, [a-z0-9-]), so
+      // local development works without any setup; it does not exist remotely.
+      "bucket_name": "placeholder-media-bucket"
+    }
+  ],
+
+  // Workers AI, used only by the opt-in assists: summary/tag drafts
+  // (`POST /api/works/:slug/ai/suggest`) and painted covers
+  // (`POST /api/works/:slug/ai/cover`). Free inference runs on Cloudflare's
+  // own models, so this adds no secret and no third-party account; nothing is
+  // sent to a model unless a write-authenticated reader asks for it. Both
+  // share the free 10,000-neuron/day allowance (~170 covers/day at 4 steps).
+  "ai": {
+    "binding": "AI"
+  },
+
+  // Follow the ongoing works: `src/worker/follow.ts` re-reads a few source
+  // pages every six hours and appends the chapters it has not seen. Polite on
+  // purpose — three works per tick, twenty new chapters per work, 0.6 s
+  // between requests — and everything it finds lands on the work row
+  // (`last_follow_at`, `follow_error`) rather than only in the logs.
+  // Cron triggers exist on both plans (5 per account on Free). The number that
+  // shapes these caps is the per-invocation subrequest limit — 50 outbound
+  // fetches on Free — so a full tick (3 works x ~21 requests) can overshoot it.
+  // That loses nothing: a rejected fetch lands in that work's failed list, the
+  // chapters already appended stay, and whatever is still new is picked up on
+  // the next tick, which always takes the least recently checked work first.
+  // Same check on demand, without the timer: the work page's button.
+  "triggers": {
+    "crons": ["0 */6 * * *"]
+  }
+}

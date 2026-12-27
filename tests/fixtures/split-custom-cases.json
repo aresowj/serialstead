@@ -1,0 +1,87 @@
+{
+  "_comment": "Custom literal/regex split fixtures shared by tests/python/test_bootstrap.py and tests/worker/split.test.js. Literal mode matches the whole trimmed line exactly; regex mode runs on each trimmed line. Both keep the existing preamble and title-cleanup rules.",
+  "cases": [
+    {
+      "name": "literal matches the exact trimmed line",
+      "mode": "literal",
+      "value": "----",
+      "text": "Preamble line one.\nPreamble line two.\n\n----\n\nBody one.\n\n----\n\nBody two.\n",
+      "expected": {
+        "strategy": "headings",
+        "titles": ["Chapter 1", "Chapter 2"],
+        "generated": [true, true],
+        "preamble": "Preamble line one.\nPreamble line two."
+      }
+    },
+    {
+      "name": "literal treats regex metacharacters literally",
+      "mode": "literal",
+      "value": "+++ END +++",
+      "text": "Intro.\n\n+++ END +++\n\nBody one.\n\n+++ END\n\nNot a heading.\n\n+++ END +++\n\nBody two.\n",
+      "expected": {
+        "strategy": "headings",
+        "titles": ["+++ END +++", "+++ END +++"],
+        "generated": [false, false],
+        "preamble": "Intro."
+      }
+    },
+    {
+      "name": "literal dot is not a wildcard",
+      "mode": "literal",
+      "value": "1.2",
+      "text": "1.2\n\nBody one.\n\n1x2\n\nNot a heading.\n\n1.2\n\nBody two.\n",
+      "expected": {
+        "strategy": "headings",
+        "titles": ["1.2", "1.2"],
+        "generated": [false, false],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "punctuation-only literal cleans to an editable Chapter N",
+      "mode": "literal",
+      "value": "***",
+      "text": "First.\n\n***\n\nBody one.\n\n***\n\nBody two.\n",
+      "expected": {
+        "strategy": "headings",
+        "titles": ["Chapter 1", "Chapter 2"],
+        "generated": [true, true],
+        "preamble": "First."
+      }
+    },
+    {
+      "name": "custom regex splits on trimmed lines",
+      "mode": "regex",
+      "value": "^## Scene",
+      "text": "Intro.\n\n## Scene 1\n\nBody one.\n\n## Scene 2\n\nBody two.\n",
+      "expected": {
+        "strategy": "headings",
+        "titles": ["Scene 1", "Scene 2"],
+        "generated": [false, false],
+        "preamble": "Intro."
+      }
+    },
+    {
+      "name": "custom regex with no match does not split",
+      "mode": "regex",
+      "value": "^Chapter\\s+[0-9]+",
+      "text": "No numbered headings here.\n\nJust prose.\n",
+      "expected": {
+        "strategy": "none",
+        "titles": [],
+        "generated": [],
+        "preamble": "",
+        "warning": "split pattern matched 0 heading(s); need at least 1"
+      }
+    },
+    {
+      "name": "invalid custom regex reports an error",
+      "mode": "regex",
+      "value": "[unclosed",
+      "text": "anything",
+      "expected": {
+        "error": true
+      }
+    }
+  ]
+}

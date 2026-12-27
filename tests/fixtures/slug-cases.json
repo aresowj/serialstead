@@ -1,0 +1,104 @@
+{
+  "cases": [
+    {
+      "title": "Hello World",
+      "slug": "hello-world"
+    },
+    {
+      "title": "  The  Lord of the Rings  ",
+      "slug": "the-lord-of-the-rings"
+    },
+    {
+      "title": "妻子的縫紉課 (1)",
+      "slug": "妻子的縫紉課-1"
+    },
+    {
+      "title": "第一章：开始",
+      "slug": "第一章-开始"
+    },
+    {
+      "title": "日本語のタイトル",
+      "slug": "日本語のタイトル"
+    },
+    {
+      "title": "a/b/c",
+      "slug": "a-b-c"
+    },
+    {
+      "title": "____",
+      "slug": "work-c0a694d0"
+    },
+    {
+      "title": "「」",
+      "slug": "work-c340b548"
+    },
+    {
+      "title": "Café Résumé",
+      "slug": "café-résumé"
+    },
+    {
+      "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "slug": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "title": "this-is-a-very-long-title-with-lots-of-hyphenated-words-with-lots-of-hyphenated-words-with-lots-of-hyphenated-words-with-lots-of-hyphenated-words-",
+      "slug": "this-is-a-very-long-title-with-lots-of-hyphenated-words-with-lots-of"
+    },
+    {
+      "title": "001-Chapter One",
+      "slug": "001-chapter-one"
+    },
+    {
+      "title": "São Paulo — 2024",
+      "slug": "são-paulo-2024"
+    },
+    {
+      "title": "🎉 Party Time",
+      "slug": "party-time"
+    },
+    {
+      "title": "line\nbreak\ttab",
+      "slug": "line-break-tab"
+    },
+    {
+      "title": "𠀀𠀁",
+      "slug": "𠀀𠀁"
+    },
+    {
+      "title": "école",
+      "slug": "école"
+    },
+    {
+      "title": "İstanbul",
+      "slug": "i-stanbul"
+    },
+    {
+      "title": "---",
+      "slug": "work-cb3f91d5"
+    },
+    {
+      "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-cccccccccccccccccccccccccccccccccccccccc",
+      "slug": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "title": "  Mixed 中文 and English  ",
+      "slug": "mixed-中文-and-english"
+    },
+    {
+      "title": "ＢＯＯＫ　ＴＩＴＬＥ",
+      "slug": "ｂｏｏｋ-ｔｉｔｌｅ"
+    },
+    {
+      "title": "C# Programming",
+      "slug": "c-programming"
+    },
+    {
+      "title": "C++ / Rust",
+      "slug": "c-rust"
+    },
+    {
+      "title": "… …",
+      "slug": "work-dbc67a92"
+    }
+  ]
+}

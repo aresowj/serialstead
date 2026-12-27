@@ -1,0 +1,220 @@
+{
+  "_comment": "Language-detection fixtures shared by tests/python/test_lang.py and tests/worker/lang.test.js. Every implementation must reproduce these labels exactly.",
+  "cases": [
+    {
+      "note": "simplified prose",
+      "text": "这是一个关于我们国家的故事，学校里的人都喜欢读书。",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "traditional prose",
+      "text": "這是一個關於我們國家的故事，學校裡的人都喜歡讀書。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "taiwanese style",
+      "text": "這是一本關於臺灣歷史的書，讀起來很有趣。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "hong kong style",
+      "text": "呢個係香港嘅廣東話故事，我哋覺得好好聽。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "japanese kana",
+      "text": "「今日はいい天気ですね」と少女は言った。",
+      "lang": "ja"
+    },
+    {
+      "note": "japanese song lyrics, kana-heavy",
+      "text": "きらきらひかる よぞらのほしよ まばたきしては みんなをみてる",
+      "lang": "ja"
+    },
+    {
+      "note": "japanese headline",
+      "text": "政府は新しい政策を発表した。",
+      "lang": "ja"
+    },
+    {
+      "note": "japanese with latin brand",
+      "text": "iPhoneを買ったので、とても嬉しい。",
+      "lang": "ja"
+    },
+    {
+      "note": "japanese with full-width digits",
+      "text": "第３章　テストは来週の月曜日に行います。",
+      "lang": "ja"
+    },
+    {
+      "note": "japanese katakana only",
+      "text": "コーヒーとケーキをください。",
+      "lang": "ja"
+    },
+    {
+      "note": "english prose",
+      "text": "The quick brown fox jumps over the lazy dog, again and again, until the sun goes down.",
+      "lang": null
+    },
+    {
+      "note": "english with one quoted kana",
+      "text": "She bowed and said 「ありがとう」 before leaving the room.",
+      "lang": "ja"
+    },
+    {
+      "note": "english essay with a few han characters",
+      "text": "I read 三国演义 last year and it took most of the winter.",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "english with a single chinese name",
+      "text": "My colleague Wang, who moved here from Shanghai many years ago, wrote this long report about the project and its results.",
+      "lang": null
+    },
+    {
+      "note": "latin only with accents",
+      "text": "Café résumé naïve façade — déjà vu.",
+      "lang": null
+    },
+    {
+      "note": "digits and punctuation",
+      "text": "123 456 — 789 … 0.5%",
+      "lang": null
+    },
+    {
+      "note": "emoji only",
+      "text": "😀🎉📚",
+      "lang": null
+    },
+    {
+      "note": "korean hangul",
+      "text": "안녕하세요 반갑습니다 오늘 날씨가 좋네요",
+      "lang": null
+    },
+    {
+      "note": "empty",
+      "text": "",
+      "lang": null
+    },
+    {
+      "note": "whitespace",
+      "text": "   \n\t  ",
+      "lang": null
+    },
+    {
+      "note": "chinese punctuation only",
+      "text": "「」『』——……",
+      "lang": null
+    },
+    {
+      "note": "single traditional marker",
+      "text": "國",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "single simplified marker",
+      "text": "国",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "no markers falls back to simplified",
+      "text": "你好世界，今天天气不错。",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "tie between markers falls back to simplified",
+      "text": "這国的人",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "traditional short comment",
+      "text": "謝謝你的分享，這本書真的很好看。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "simplified short comment",
+      "text": "谢谢你的分享，这本书真的很好看。",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "traditional contract",
+      "text": "甲方應於本合約簽署後三日內支付款項。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "simplified contract",
+      "text": "甲方应于本合约签署后三日内支付款项。",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "traditional novel excerpt",
+      "text": "他回過頭來，看見門外站著一個穿著青色長衫的人，手裡拿著一封書信。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "simplified novel excerpt",
+      "text": "他回过头来，看见门外站着一个穿着青色长衫的人，手里拿着一封书信。",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "latin dominant with han",
+      "text": "Taiwan 臺灣 is where this story takes place, more or less.",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "mixed prose english then chinese",
+      "text": "The letter began in English, then switched: 親愛的朋友，我們很久沒有見面了。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "simplified poem",
+      "text": "国破山河在，城春草木深。感时花溅泪，恨别鸟惊心。",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "traditional poem",
+      "text": "國破山河在，城春草木深。感時花濺淚，恨別鳥驚心。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "japanese poem",
+      "text": "古池や 蛙飛びこむ 水の音",
+      "lang": "ja"
+    },
+    {
+      "note": "simplified chat",
+      "text": "今天晚上要不要一起去吃饭？我知道一家新开的店。",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "traditional chat",
+      "text": "今天晚上要不要一起去吃飯？我知道一家新開的店。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "japanese chat",
+      "text": "今晩ご飯を一緒に食べに行かない？新しいお店を知ってるよ。",
+      "lang": "ja"
+    },
+    {
+      "note": "english with one han in a long sentence",
+      "text": "This paragraph is long enough that a single 王 in the middle of it cannot make the whole document look Chinese to any reasonable reader.",
+      "lang": null
+    },
+    {
+      "note": "simplified novel with a stray kana",
+      "text": "他回过头来，看见门外站着一个穿着青色长衫的人，手里拿着一封书信。の",
+      "lang": "zh-Hans"
+    },
+    {
+      "note": "traditional novel with katakana middle-dot separators",
+      "text": "他回過頭來，看見門外站著一個穿著青色長衫的人・手裡拿著一封書信・這是第二卷・序章。",
+      "lang": "zh-Hant"
+    },
+    {
+      "note": "simplified chapter with a japanese-sounding name",
+      "text": "田中・美咲の日记里写着：这个人从小在长野长大，后来搬到东京工作，却始终忘不了家乡的雪。",
+      "lang": "zh-Hans"
+    }
+  ]
+}

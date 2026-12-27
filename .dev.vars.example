@@ -1,0 +1,12 @@
+# Copy to .dev.vars for local `wrangler dev` only. Never commit real values.
+#
+# Local dev without Cloudflare Access (empty team domain + explicit bypass):
+DEV_BYPASS_ACCESS=true
+ACCESS_TEAM_DOMAIN=
+ACCESS_AUD=
+
+# Optional shared secret for local API automation (export --mode api).
+CLI_TOKEN=
+
+APP_NAME=Library
+APP_SHORT_NAME=Library

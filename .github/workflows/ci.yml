@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  # Pushes to main are verified by deploy.yml (which runs this same suite
+  # before deploying), so CI here only guards pull requests.
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: npm ci
+
+      # The committed public/ build must match src/ui.
+      - run: npm run check:ui
+
+      - run: npx tsc --noEmit
+
+      - run: npm test

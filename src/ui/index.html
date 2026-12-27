@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f7f4ee" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#101013" media="(prefers-color-scheme: dark)" />
+
+    <!-- iOS standalone / PWA -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="%APP_NAME%" />
+    <meta name="application-name" content="%APP_NAME%" />
+    <meta name="format-detection" content="telephone=no" />
+    <!-- use-credentials: the manifest is fetched behind Cloudflare Access.
+         Without it the request carries no cookie, Access answers with a 302 to
+         the login page, and CSP manifest-src 'self' blocks the cross-origin
+         result ("Loading a manifest from ... violates the following Content
+         Security Policy directive: manifest-src 'self'"). -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/assets/app.css" />
+    <title>%APP_TITLE%</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main" data-i18n="app.skip-to-content">跳到正文</a>
+    <div id="app" class="app">
+      <div class="boot" role="status">
+        <div class="boot-mark" aria-hidden="true"></div>
+        <p data-i18n="app.booting">正在打开书库…</p>
+      </div>
+    </div>
+    <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <script type="module" src="/assets/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,243 @@
+name: backup
+
+on:
+  schedule:
+    # 04:17 UTC daily. Off-the-hour to avoid the top-of-hour traffic spike.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to back up"
+        type: choice
+        options: [both, d1, r2]
+        default: both
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.R2_ACCOUNT_ID }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      # Two different situations, two different outcomes:
+      #
+      #  * No CLOUDFLARE_API_TOKEN -> the Worker has never been deployed, so
+      #    there is nothing to back up. Skip with a warning instead of failing
+      #    a scheduled run every single day (which trains you to ignore red Xs).
+      #  * Token present but a var/passphrase missing -> real misconfiguration
+      #    on a live library. Fail loudly, because silently not backing up is
+      #    exactly the failure mode that loses data.
+      - name: Check required configuration
+        id: check
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
+          ACCESS_AUD: ${{ vars.ACCESS_AUD }}
+          DATABASE_ID: ${{ vars.DATABASE_ID }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+          DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CF_TOKEN:-}" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not set, so there is no deployed library to back up yet. Skipping."
+            {
+              echo "### Backup skipped"
+              echo
+              echo "No \`CLOUDFLARE_API_TOKEN\` repository secret, so the Worker has not been deployed."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          missing=()
+          [ -z "${ACCESS_TEAM_DOMAIN:-}" ] && missing+=("var ACCESS_TEAM_DOMAIN")
+          [ -z "${ACCESS_AUD:-}" ] && missing+=("var ACCESS_AUD")
+          [ -z "${DATABASE_ID:-}" ] && missing+=("var DATABASE_ID")
+          [ -z "${DEPLOY_HOSTNAME:-}" ] && missing+=("var DEPLOY_HOSTNAME")
+          if [ "${{ inputs.mode }}" != "d1" ] && [ -z "${R2_BUCKET_NAME:-}" ]; then
+            missing+=("var R2_BUCKET_NAME")
+          fi
+          [ -z "${BACKUP_PASSPHRASE:-}" ] && missing+=("secret BACKUP_PASSPHRASE")
+
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing repository configuration: ${missing[*]}"
+            echo "A D1 dump is the whole library in plaintext; backups are not allowed to run half-configured."
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  backup:
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The committed config holds binding placeholders; the real ids come from
+      # the repository variables, so render before touching D1 or R2.
+      - name: Render deploy config
+        env:
+          ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
+          ACCESS_AUD: ${{ vars.ACCESS_AUD }}
+          DATABASE_ID: ${{ vars.DATABASE_ID }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+          DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}
+        run: python3 scripts/deploy_config.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: npm ci
+
+      - name: Prepare output directory
+        run: |
+          set -euo pipefail
+          STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+          echo "BACKUP_DIR=backups/$STAMP" >> "$GITHUB_ENV"
+          mkdir -p "backups/$STAMP"
+
+      # D1 cannot be exported while the virtual FTS5 table exists. The generated
+      # helper drops chapters_fts, exports, then rebuilds the index.
+      # `inputs.mode` is empty on scheduled runs -> treated as "both".
+      - name: Export D1 (drop FTS -> export -> rebuild FTS)
+        id: d1_export
+        if: ${{ inputs.mode != 'r2' }}
+        run: |
+          set -euo pipefail
+          python3 scripts/library_cli.py export \
+            --mode d1-workflow \
+            --db library \
+            --remote \
+            --out-dir "$BACKUP_DIR" \
+            --wrangler-bin "$(pwd)/node_modules/.bin/wrangler" \
+            --config wrangler.deploy.jsonc \
+            --quiet
+          bash "$BACKUP_DIR/d1-export.sh"
+          test -s "$BACKUP_DIR/d1-export.sql"
+          echo "D1 export: $(du -h "$BACKUP_DIR/d1-export.sql" | cut -f1)"
+
+      # If the job was killed between dropping and recreating the FTS table,
+      # search would be broken until someone noticed. Recreate it if absent.
+      # (Only when absent, so this never duplicates rows.)
+      - name: Ensure the FTS index exists
+        # Only after a failed export: that is the one path where the table may
+        # have been dropped without being recreated. Never run after a skipped
+        # preflight (it would just produce a confusing auth error).
+        if: always() && failure() && steps.d1_export.outcome == 'failure' && inputs.mode != 'r2'
+        run: |
+          set -euo pipefail
+          n=$(
+            npx wrangler d1 execute library --remote --yes --json \
+              --config wrangler.deploy.jsonc \
+              --command "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'chapters_fts'" \
+            | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['results'][0]['n'])"
+          )
+          if [ "$n" = "0" ]; then
+            echo "chapters_fts missing; rebuilding from active inline versions"
+            python3 -c "import sys; sys.path.insert(0,'scripts'); from lib.export import RECREATE_FTS_SQL; print(RECREATE_FTS_SQL)" > /tmp/rebuild-fts.sql
+            npx wrangler d1 execute library --remote --yes --config wrangler.deploy.jsonc \
+              --file /tmp/rebuild-fts.sql
+          else
+            echo "chapters_fts present; nothing to restore"
+          fi
+
+      - name: Back up R2 objects referenced by D1
+        if: ${{ inputs.mode != 'd1' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          # Preferred: list the whole bucket so orphans no row references are
+          # still captured. Falls back to D1-derived keys if listing fails.
+          if python3 scripts/library_cli.py export \
+               --mode r2 --r2-all --r2-bucket "${{ vars.R2_BUCKET_NAME }}" \
+               --remote --out-dir "$BACKUP_DIR/r2" --quiet; then
+            echo "R2 backup: full bucket listing"
+          else
+            echo "::warning::full bucket listing failed; falling back to D1-derived keys"
+            python3 scripts/library_cli.py export \
+              --mode r2 --r2-bucket "${{ vars.R2_BUCKET_NAME }}" --remote \
+              --export-file "$BACKUP_DIR/d1-export.sql" \
+              --out-dir "$BACKUP_DIR/r2" --quiet
+          fi
+          python3 scripts/library_cli.py export --mode r2-verify --out-dir "$BACKUP_DIR/r2" --quiet
+
+      - name: Write a summary manifest
+        run: |
+          set -euo pipefail
+          {
+            echo "# Backup $STAMP"
+            echo
+            echo "| artifact | size |"
+            echo "|---|---|"
+            [ -f "$BACKUP_DIR/d1-export.sql" ] && \
+              echo "| d1-export.sql | $(du -h "$BACKUP_DIR/d1-export.sql" | cut -f1) |"
+            if [ -f "$BACKUP_DIR/r2/r2-manifest.json" ]; then
+              n=$(python3 -c "import json;print(len(json.load(open('$BACKUP_DIR/r2/r2-manifest.json'))['objects']))")
+              s=$(du -sh "$BACKUP_DIR/r2/objects" | cut -f1)
+              echo "| r2 objects | $n objects, $s |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          find "$BACKUP_DIR" -maxdepth 2 -type f | sort
+
+      # D1 dumps contain the entire library in plaintext SQL. Never leave them
+      # as a workflow artifact: they persist for 90 days and are downloadable by
+      # anyone with repo read access.
+      - name: Encrypt the backup
+        run: |
+          set -euo pipefail
+          if [ -z "${{ secrets.BACKUP_PASSPHRASE }}" ]; then
+            echo "::error::BACKUP_PASSPHRASE is not set; refusing to upload a plaintext library dump"
+            exit 1
+          fi
+          tar -czf "backup-$STAMP.tar.gz" -C backups "$STAMP"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 210000 -salt \
+            -in "backup-$STAMP.tar.gz" \
+            -out "backup-$STAMP.tar.gz.enc" \
+            -pass env:BACKUP_PASSPHRASE
+          rm -f "backup-$STAMP.tar.gz"
+          echo "sha256: $(sha256sum "backup-$STAMP.tar.gz.enc" | cut -d' ' -f1)"
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+
+      - name: Upload encrypted backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: backup-${{ env.STAMP }}
+          path: backup-${{ env.STAMP }}.tar.gz.enc
+          retention-days: 30
+          if-no-files-found: error
+
+      # Optional: copy to a second location (another bucket / offsite).
+      - name: Push to offsite storage
+        if: ${{ vars.BACKUP_OFFSITE == 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.BACKUP_R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/r2_put_file.py \
+            "backup-$STAMP.tar.gz.enc" \
+            "${{ vars.BACKUP_R2_BUCKET }}" \
+            "library/backup-$STAMP.tar.gz.enc"

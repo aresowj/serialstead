@@ -1,0 +1,28 @@
+# Copy to .deploy.vars for local deploys; the environment always wins.
+# For named profiles, copy to .deploy.vars.<env> and run with DEPLOY_ENV=<env>.
+# Set DEPLOY_VARS_FILE to read another path (empty = ignore the file).
+#
+# A non-empty environment variable beats this file, which beats the
+# placeholders committed in wrangler.jsonc. Allowed keys:
+#   required: ACCESS_TEAM_DOMAIN, ACCESS_AUD, DATABASE_ID, R2_BUCKET_NAME,
+#             DEPLOY_HOSTNAME
+#   optional: APP_NAME, APP_SHORT_NAME, DEV_BYPASS_ACCESS (must be false)
+
+# Zero Trust team host (*.cloudflareaccess.com), no scheme/path/trailing slash.
+ACCESS_TEAM_DOMAIN=
+# 64-char hex Access audience tag.
+ACCESS_AUD=
+# D1 database UUID.
+DATABASE_ID=
+# R2 bucket name.
+R2_BUCKET_NAME=
+# Bare deploy hostname (no scheme, no path, no trailing slash), e.g. books.example.org.
+DEPLOY_HOSTNAME=
+
+# Optional runtime vars rendered into the deploy config.
+# APP_NAME=
+# APP_SHORT_NAME=
+# DEV_BYPASS_ACCESS=false
+
+# Never put CLI_TOKEN here — it is a Cloudflare secret (wrangler secret put CLI_TOKEN).
+# A CLI_TOKEN var would shadow the secret and silently disable token auth.

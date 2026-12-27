@@ -1,0 +1,38 @@
+{
+  "name": "serialstead",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A private, versioned, raw-text archive for web-native serials — self-hosted on Cloudflare Workers + D1 + R2",
+  "scripts": {
+    "build:ui": "python3 scripts/build_ui.py",
+    "build:app": "python3 scripts/build_ui.py --app",
+    "cap:sync": "capacitor sync",
+    "check:ui": "python3 scripts/build_ui.py --check",
+    "fonts:build": "python3 scripts/build_fonts.py",
+    "test": "npm run test:worker && npm run test:python",
+    "test:worker": "npm run build:ui && node --test tests/worker/*.test.js",
+    "test:python": "python3 -m unittest discover -s tests/python -t . -q",
+    "dev": "npm run build:ui && wrangler dev",
+    "deploy": "npm run build:ui && ACCESS_EXPORTS=$(python3 scripts/deploy_config.py --access-exports) && eval \"$ACCESS_EXPORTS\" && wrangler d1 migrations apply library --remote --config wrangler.deploy.jsonc && wrangler deploy --config wrangler.deploy.jsonc --var \"ACCESS_TEAM_DOMAIN:${ACCESS_TEAM_DOMAIN}\" --var \"ACCESS_AUD:${ACCESS_AUD}\"",
+    "db:schema:local": "wrangler d1 migrations apply library --local",
+    "db:schema:remote": "wrangler d1 migrations apply library --remote",
+    "config:render": "python3 scripts/deploy_config.py",
+    "config:check": "python3 scripts/deploy_config.py --check"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11",
+    "@cloudflare/workers-types": "^5.20261119.1",
+    "esbuild": "^0.25.0",
+    "jsdom": "^31.0.1",
+    "miniflare": "^4.20260730.0",
+    "typescript": "^5.6.0",
+    "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "hono": "^4.13.20",
+    "@serialstead/native": "file:native/serialstead-native"
+  }
+}

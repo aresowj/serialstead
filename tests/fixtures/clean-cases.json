@@ -1,0 +1,170 @@
+{
+  "cases": [
+    {
+      "name": "zero-width chars removed",
+      "text": "第​一‌章‍ ⁠text﻿ here",
+      "expected": {
+        "text": "第一章 text here",
+        "droppedCount": 0,
+        "warnings": []
+      }
+    },
+    {
+      "name": "CN nav line dropped",
+      "text": "正文内容\n上一章 | 下一章\n更多内容",
+      "expected": {
+        "text": "正文内容\n更多内容",
+        "droppedCount": 1,
+        "warnings": [
+          "removed junk line: 上一章 | 下一章"
+        ]
+      }
+    },
+    {
+      "name": "EN nav line dropped",
+      "text": "Some text here.\nPrevious Chapter\nMore text.",
+      "expected": {
+        "text": "Some text here.\nMore text.",
+        "droppedCount": 1,
+        "warnings": [
+          "removed junk line: Previous Chapter"
+        ]
+      }
+    },
+    {
+      "name": "end marker dropped",
+      "text": "Chapter content here.\n（本章完）\n",
+      "expected": {
+        "text": "Chapter content here.\n",
+        "droppedCount": 1,
+        "warnings": [
+          "removed junk line: （本章完）"
+        ]
+      }
+    },
+    {
+      "name": "watermark line dropped",
+      "text": "Great story here.\n请访问 example.com 记住收藏\nMore.",
+      "expected": {
+        "text": "Great story here.\nMore.",
+        "droppedCount": 1,
+        "warnings": [
+          "removed junk line: 请访问 example.com 记住收藏"
+        ]
+      }
+    },
+    {
+      "name": "repeated line dropped",
+      "text": "Line one\nSite Header\nLine two\nSite Header\nLine three\nSite Header\nLine four",
+      "expected": {
+        "text": "Line one\nLine two\nLine three\nLine four",
+        "droppedCount": 1,
+        "warnings": [
+          "removed junk line: Site Header"
+        ]
+      }
+    },
+    {
+      "name": "heading line never dropped",
+      "text": "第1章 开始\n正文内容",
+      "expected": {
+        "text": "第1章 开始\n正文内容",
+        "droppedCount": 0,
+        "warnings": []
+      }
+    },
+    {
+      "name": "long line kept",
+      "text": "Short line\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAnother",
+      "expected": {
+        "text": "Short line\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nAnother",
+        "droppedCount": 0,
+        "warnings": []
+      }
+    },
+    {
+      "name": "mixed web-novel clipping",
+      "text": "﻿天才一秒记住本站地址：https://www.biquge.com\n笔趣阁 | 最快更新 | 无广告\n第一章 初入江湖\n少年负剑下山。​\n他抬起头，看见云海翻涌。\n上一章  目录  下一章\n（本章完）\n第二章 风起云涌\n江湖路远，人心难测。\n章节错误，请举报。\n",
+      "expected": {
+        "text": "第一章 初入江湖\n少年负剑下山。\n他抬起头，看见云海翻涌。\n第二章 风起云涌\n江湖路远，人心难测。\n",
+        "droppedCount": 5,
+        "warnings": [
+          "removed junk line: 天才一秒记住本站地址：https://www.biquge.com",
+          "removed junk line: 笔趣阁 | 最快更新 | 无广告",
+          "removed junk line: 上一章  目录  下一章",
+          "removed junk line: （本章完）",
+          "removed junk line: 章节错误，请举报。"
+        ]
+      }
+    },
+    {
+      "name": "english footer nav dropped",
+      "text": "Some article prose here.\nShare on Twitter\nFollow us on Facebook\nCookie Policy | Privacy Policy\nRead more at example.com/news\n",
+      "expected": {
+        "text": "Some article prose here.\n",
+        "droppedCount": 4,
+        "warnings": [
+          "removed junk line: Share on Twitter",
+          "removed junk line: Follow us on Facebook",
+          "removed junk line: Cookie Policy | Privacy Policy",
+          "removed junk line: Read more at example.com/news"
+        ]
+      }
+    },
+    {
+      "name": "english cookie consent banner dropped",
+      "text": "Body text of the chapter.\nWe use cookies to ensure you get the best experience on our website.\nMore body text.",
+      "expected": {
+        "text": "Body text of the chapter.\nMore body text.",
+        "droppedCount": 1,
+        "warnings": [
+          "removed junk line: We use cookies to ensure you get the best experience on our website."
+        ]
+      }
+    },
+    {
+      "name": "chinese cookie consent banner dropped",
+      "text": "正文内容。\n本网站使用Cookies，继续浏览即表示您同意我们使用Cookies。\n更多正文。",
+      "expected": {
+        "text": "正文内容。\n更多正文。",
+        "droppedCount": 1,
+        "warnings": [
+          "removed junk line: 本网站使用Cookies，继续浏览即表示您同意我们使用Cookies。"
+        ]
+      }
+    },
+    {
+      "name": "cookie consent buttons dropped",
+      "text": "Story text here.\nAccept all cookies\nCookie settings\n接受所有Cookies\nEnd of story.",
+      "expected": {
+        "text": "Story text here.\nEnd of story.",
+        "droppedCount": 3,
+        "warnings": [
+          "removed junk line: Accept all cookies",
+          "removed junk line: Cookie settings",
+          "removed junk line: 接受所有Cookies"
+        ]
+      }
+    },
+    {
+      "name": "prose mentioning cookies survives",
+      "text": "She baked cookies for the children after school.\n她烤了cookies当点心，孩子们都很开心。",
+      "expected": {
+        "text": "She baked cookies for the children after school.\n她烤了cookies当点心，孩子们都很开心。",
+        "droppedCount": 0,
+        "warnings": []
+      }
+    },
+    {
+      "name": "over-cap consent banner dropped, over-cap prose kept",
+      "text": "Start.\nWe use cookies to ensure you get the best experience on our website. By continuing to browse this site you agree to our use of cookies.\nShe baked cookies for the children on a rainy afternoon, then read them a story about a lonely lighthouse keeper who had never once thought about cookies at all.\nEnd.",
+      "expected": {
+        "text": "Start.\nShe baked cookies for the children on a rainy afternoon, then read them a story about a lonely lighthouse keeper who had never once thought about cookies at all.\nEnd.",
+        "droppedCount": 1,
+        "warnings": [
+          "removed junk line: We use cookies to ensure you get the best experience on our website. By continuing to browse this site you agree to our use of cookies."
+        ]
+      }
+    }
+  ]
+}

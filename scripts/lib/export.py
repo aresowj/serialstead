@@ -1,0 +1,603 @@
+"""`export`: back up content without git.
+
+`wrangler d1 export` fails while virtual FTS5 tables exist ("cannot export
+virtual table"). This module provides three recovery paths:
+
+  1. `api`      — walk the authenticated Worker API, reconstruct the canonical
+                  `<work-slug>/<nn-chapter>.md` + `work.yaml` tree + JSON metadata.
+  2. `d1-drop`  — print/execute the helper workflow that DROPs `chapters_fts`,
+                  runs `wrangler d1 export`, then recreates + repopulates the index.
+  3. `sql-parse`— parse a previously produced D1 export .sql and rebuild files
+                  from INSERT statements (no network needed).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .layout import ChapterFile, WorkSource, write_work_dir
+from .util import CliError, ensure_dir, human_bytes, slugify, utcnow, write_text_atomic
+
+
+# ---- Canonical tree export (API) ----------------------------------------------
+@dataclass
+class ExportResult:
+    out_dir: Path
+    works: int = 0
+    chapters: int = 0
+    bytes: int = 0
+    metadata_files: list[Path] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+class LibraryClient:
+    """Minimal authenticated client for the private Worker API."""
+
+    def __init__(self, base_url: str, *, jwt: str | None = None, cf_cookie: str | None = None, cli_token: str | None = None, timeout: float = 30.0):
+        self.base_url = base_url.rstrip("/")
+        self.jwt = jwt
+        self.cf_cookie = cf_cookie
+        self.cli_token = cli_token
+        self.timeout = timeout
+
+    def get(self, path: str, params: dict | None = None) -> dict:
+        url = f"{self.base_url}{path}"
+        if params:
+            clean = {k: v for k, v in params.items() if v not in (None, "")}
+            if clean:
+                url += "?" + urllib.parse.urlencode(clean)
+        req = urllib.request.Request(url, headers=self._headers(), method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as res:
+                payload = res.read()
+                return json.loads(payload.decode("utf-8")) if payload else {}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")[:400]
+            raise CliError(
+                f"API request failed ({exc.code}) for {url}",
+                hint=_explain_http(exc.code, body),
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise CliError(f"Could not reach {self.base_url}: {exc.reason}") from exc
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json", "User-Agent": "serialstead-export/1.0"}
+        if self.jwt:
+            headers["Cf-Access-Jwt-Assertion"] = self.jwt
+        if self.cf_cookie:
+            headers["Cookie"] = self.cf_cookie
+        if self.cli_token:
+            headers["X-Library-CLI-Token"] = self.cli_token
+        return headers
+
+
+def _explain_http(code: int, body: str) -> str:
+    if code in (401, 403):
+        return (
+            "Cloudflare Access rejected the request. Provide --access-jwt (from a signed-in "
+            "browser: `document.cookie` / the Cf-Access-Jwt-Assertion header), or --cf-cookie, "
+            "or set up a service token."
+        )
+    return body or f"HTTP {code}"
+
+
+def export_via_api(
+    base_url: str,
+    out_dir: Path,
+    *,
+    jwt: str | None = None,
+    cf_cookie: str | None = None,
+    cli_token: str | None = None,
+    include_versions: bool = True,
+    progress: bool = True,
+) -> ExportResult:
+    client = LibraryClient(base_url, jwt=jwt, cf_cookie=cf_cookie, cli_token=cli_token)
+    ensure_dir(out_dir)
+    result = ExportResult(out_dir=out_dir)
+
+    metadata: dict = {"exported_at": utcnow(), "base_url": base_url, "works": []}
+    cursor = None
+    works: list[dict] = []
+    while True:
+        page = client.get("/api/works", {"limit": 100, "cursor": cursor})
+        works.extend(page.get("items") or [])
+        cursor = page.get("nextCursor")
+        if not cursor:
+            break
+
+    total = len(works)
+    for i, item in enumerate(works, start=1):
+        if progress and (i == 1 or i % 10 == 0 or i == total):
+            print(f"Exporting {i}/{total}: {item['slug']}", flush=True)
+        try:
+            detail = client.get(f"/api/works/{urllib.parse.quote(item['slug'])}")
+        except CliError as exc:
+            result.warnings.append(f"{item['slug']}: {exc}")
+            continue
+
+        work_meta = {
+            "slug": detail["work"]["slug"],
+            "title": detail["work"]["title"],
+            "author": detail["work"].get("author"),
+            "kind": detail["work"]["kind"],
+            "status": detail["work"]["status"],
+            "summary": detail["work"].get("summary"),
+            "tags": detail.get("tags") or [],
+            "lang": detail["work"].get("lang"),
+            "favorite": bool(detail["work"].get("favorite")),
+            "collections": [c["slug"] for c in detail.get("collections") or []],
+            "word_count_total": detail["work"].get("wordCountTotal", 0),
+            "progress": detail.get("progress"),
+            "bookmark_count": detail.get("bookmarkCount", 0),
+            "chapters": [],
+        }
+
+        chapters: list[ChapterFile] = []
+        for ch in detail.get("chapters") or []:
+            try:
+                payload = client.get(
+                    f"/api/works/{urllib.parse.quote(item['slug'])}/chapters/{urllib.parse.quote(ch['slug'])}"
+                )
+            except CliError as exc:
+                result.warnings.append(f"{item['slug']}/{ch['slug']}: {exc}")
+                continue
+            body = payload.get("body") or ""
+            chapters.append(
+                ChapterFile(
+                    path=Path(f"{ch['chapterNumber']:03d}-{ch['slug']}.md"),
+                    rel_path=f"{ch['chapterNumber']:03d}-{ch['slug']}.md",
+                    slug=ch["slug"],
+                    number=int(ch["chapterNumber"]),
+                    title=ch["title"],
+                    volume_num=int(ch.get("volumeNum") or 1),
+                    volume_label=ch.get("volumeLabel"),
+                    text=body if body.endswith("\n") else body + "\n",
+                )
+            )
+            work_meta["chapters"].append({
+                "slug": ch["slug"],
+                "title": ch["title"],
+                "number": ch["chapterNumber"],
+                "version_num": payload.get("version", {}).get("versionNum"),
+                "content_hash": payload.get("version", {}).get("contentHash"),
+                "word_count": payload.get("version", {}).get("wordCount"),
+                "storage_mode": payload.get("version", {}).get("storageMode"),
+            })
+            result.chapters += 1
+
+            if include_versions:
+                chapter_id = payload["chapter"]["id"]
+                versions_dir = out_dir / item["slug"] / ".versions" / ch["slug"]
+                try:
+                    versions = client.get(f"/api/works/{urllib.parse.quote(item['slug'])}/chapters/{chapter_id}/versions")
+                except CliError:
+                    versions = {"versions": []}
+                for v in versions.get("versions") or []:
+                    try:
+                        snap = client.get(f"/api/works/{urllib.parse.quote(item['slug'])}/chapters/{chapter_id}/versions/{v['versionNum']}")
+                    except CliError as exc:
+                        result.warnings.append(f"{item['slug']}/{ch['slug']} v{v['versionNum']}: {exc}")
+                        continue
+                    ensure_dir(versions_dir)
+                    write_text_atomic(versions_dir / f"v{v['versionNum']:04d}.md", snap.get("body") or "")
+
+        safe_slug = slugify(item["slug"], fallback="work")
+        source = WorkSource(
+            directory=out_dir / safe_slug,
+            slug=safe_slug,
+            title=detail["work"]["title"],
+            author=detail["work"].get("author"),
+            kind=detail["work"]["kind"],
+            status=detail["work"]["status"],
+            summary=detail["work"].get("summary"),
+            tags=detail.get("tags") or [],
+            collections=[c["slug"] for c in detail.get("collections") or []],
+            chapters=chapters,
+            lang=detail["work"].get("lang"),
+        )
+        write_work_dir(out_dir, source, overwrite=True)
+        result.works += 1
+        metadata["works"].append(work_meta)
+
+    # Reading state and bookmarks are part of the backup too.
+    bookmarks: list[dict] = []
+    cursor = None
+    try:
+        while True:
+            page = client.get("/api/bookmarks", {"limit": 100, "cursor": cursor})
+            bookmarks.extend(page.get("items") or [])
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+    except CliError as exc:
+        result.warnings.append(f"bookmarks: {exc}")
+    bookmarks_path = out_dir / "bookmarks.json"
+    write_text_atomic(bookmarks_path, json.dumps(bookmarks, ensure_ascii=False, indent=2) + "\n")
+    result.metadata_files.append(bookmarks_path)
+
+    meta_path = out_dir / "library-export.json"
+    write_text_atomic(meta_path, json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
+    result.metadata_files.append(meta_path)
+    for path in out_dir.rglob("*.md"):
+        result.bytes += path.stat().st_size
+    return result
+
+
+# ---- D1 export helper workflow ------------------------------------------------
+DROP_FTS_SQL = """-- Step 1 of 3: temporarily remove the virtual FTS5 table so `wrangler d1 export` succeeds.
+-- The index is derived data: it is rebuilt from chapter_versions in step 3.
+DROP TABLE IF EXISTS chapters_fts;
+"""
+
+RECREATE_FTS_SQL = """-- Step 3 of 3: recreate the FTS table and repopulate it from active versions only.
+CREATE VIRTUAL TABLE IF NOT EXISTS chapters_fts USING fts5(
+  work_slug,
+  chapter_slug,
+  title,
+  body_text,
+  tokenize='trigram'
+);
+
+INSERT INTO chapters_fts (work_slug, chapter_slug, title, body_text)
+SELECT w.slug, c.slug, c.title, cv.body_text
+  FROM chapters c
+  JOIN works w ON w.id = c.work_id
+  JOIN chapter_versions cv ON cv.id = c.active_version_id
+ WHERE c.archived_at IS NULL
+   AND w.archived_at IS NULL
+   AND cv.storage_mode = 'inline'
+   AND cv.body_text IS NOT NULL;
+"""
+
+
+def d1_export_workflow(
+    db: str,
+    out_file: Path,
+    *,
+    remote: bool,
+    wrangler_bin: str,
+    config: str | None = None,
+) -> str:
+    """Return a copy-pasteable shell script implementing the safe export dance.
+
+    Steps: drop chapters_fts -> `wrangler d1 export` (schema + data) -> recreate
+    and repopulate chapters_fts. The export is attempted with the schema because
+    the virtual table has already been dropped, so the dump is self-contained.
+
+    `config` points Wrangler at a config file with the real binding ids (the
+    committed wrangler.jsonc keeps placeholders, so it must not be used here).
+    """
+    scope = "--remote" if remote else "--local"
+    config_lines = (
+        f'# Wrangler cannot use the committed config here: its binding ids are\n'
+        f'# placeholders. Use the rendered one.\n'
+        f'CONFIG=("{config}")\n'
+        if config
+        else 'CONFIG=()\n'
+    )
+    return f"""#!/usr/bin/env bash
+# Generated by scripts/library_cli.py export --mode d1-workflow
+#
+# D1 cannot export a database that contains virtual tables, so this:
+#   1. drops chapters_fts (derived data),
+#   2. exports schema + data,
+#   3. recreates and repopulates chapters_fts.
+# If step 2 fails, step 3 still runs.
+set -euo pipefail
+
+WRANGLER="{wrangler_bin}"
+DB="{db}"
+OUT="{out_file}"
+SCOPE="{scope}"
+{config_lines}
+restore_index() {{
+  "$WRANGLER" d1 execute "$DB" $SCOPE "${{CONFIG[@]}}" --yes --command "$(cat <<'SQL'
+{RECREATE_FTS_SQL}SQL
+)"
+}}
+
+# 1. Drop the virtual table.
+"$WRANGLER" d1 execute "$DB" $SCOPE "${{CONFIG[@]}}" --yes --command "DROP TABLE IF EXISTS chapters_fts;"
+
+# 2. Export schema + data.
+if ! "$WRANGLER" d1 export "$DB" $SCOPE "${{CONFIG[@]}}" --output "$OUT" --skip-confirmation; then
+  echo "Export failed — restoring the search index..." >&2
+  restore_index
+  exit 1
+fi
+
+# 3. Recreate and repopulate the FTS index.
+restore_index
+
+echo "Exported to $OUT and rebuilt chapters_fts."
+"""
+
+
+def backup_restore_readme(db: str, *, bucket: str | None = None) -> str:
+    """Human-readable restore instructions shipped alongside a D1 export."""
+    r2_line = (
+        f"\nThen restore R2 objects (see `r2/r2-manifest.json`):\n\n"
+        f"    python3 scripts/library_cli.py export --mode r2-restore \\\n"
+        f"      --r2-bucket {bucket} --remote --out-dir <this-dir>/r2\n"
+        if bucket
+        else ""
+    )
+    return f"""# Restoring this backup
+
+Artifacts:
+
+- `d1-export.sql` — full D1 schema + data, with `chapters_fts` omitted.
+- `rebuild-fts.sql` — recreates and repopulates the search index.
+- `schema.sql` — the canonical schema, for reference.
+- `r2/` — R2 objects + `r2-manifest.json` (if R2 was backed up).
+
+## D1
+
+Restore into an **empty** D1 database (`{db}`):
+
+```bash
+npx wrangler d1 execute {db} --remote --file=d1-export.sql
+npx wrangler d1 execute {db} --remote --file=rebuild-fts.sql
+```
+
+`d1-export.sql` already contains the schema, so do not apply `schema.sql` first.
+
+## R2
+{r2_line}
+## Verify
+
+```bash
+npx wrangler d1 execute {db} --remote --command \
+  "SELECT (SELECT COUNT(*) FROM works) AS works,
+          (SELECT COUNT(*) FROM chapter_versions) AS versions,
+          (SELECT COUNT(*) FROM chapters_fts) AS fts"
+```
+
+Set `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` in `wrangler.jsonc` and deploy; then use
+`library_cli.py ingest --db {db} --remote` to reconcile local state.
+"""
+
+
+# ---- Parse a D1 export .sql --------------------------------------------------
+_INSERT_RE = re.compile(
+    r"^INSERT\s+(?:OR\s+\w+\s+)?INTO\s+[`\"\[]?(\w+)[`\"\]]?\s*(?:\(([^)]*)\))?\s*VALUES\s*\((.*)\)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Column order used by SQLite `.dump` style INSERTs that omit the column list.
+TABLE_COLUMNS = {
+    "works": [
+        "id", "slug", "title", "author", "kind", "status", "summary", "cover_r2_key",
+        "word_count_total", "archived_at", "created_at", "updated_at",
+    ],
+    "chapters": [
+        "id", "work_id", "volume_num", "volume_label", "chapter_number", "slug", "title",
+        "active_version_id", "archived_at", "updated_at",
+    ],
+    "chapter_versions": [
+        "id", "chapter_id", "version_num", "content_hash", "storage_mode", "body_text",
+        "r2_key", "word_count", "source_filename", "created_at",
+    ],
+    "collections": ["id", "slug", "title", "description", "created_at", "updated_at"],
+    "collection_works": ["collection_id", "work_id", "position"],
+    "tags": ["id", "name", "category"],
+    "work_tags": ["work_id", "tag_id"],
+    "bookmarks": [
+        "id", "work_id", "chapter_id", "version_id", "kind", "paragraph_index",
+        "char_offset", "scroll_ratio", "quote_exact", "quote_prefix", "quote_suffix",
+        "label", "note", "color", "created_at", "updated_at",
+    ],
+    "paragraph_illustrations": [
+        "id", "chapter_id", "paragraph_index", "r2_key", "prompt", "created_at", "updated_at",
+    ],
+}
+
+
+def split_sql_statements(sql: str) -> list[str]:
+    """Split on semicolons outside single-quoted strings."""
+    out, buf, in_str, i = [], [], False, 0
+    while i < len(sql):
+        ch = sql[i]
+        if in_str:
+            buf.append(ch)
+            if ch == "'":
+                if i + 1 < len(sql) and sql[i + 1] == "'":
+                    buf.append("'")
+                    i += 2
+                    continue
+                in_str = False
+            i += 1
+            continue
+        if ch == "'":
+            in_str = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "-" and i + 1 < len(sql) and sql[i + 1] == "-":
+            nl = sql.find("\n", i)
+            i = len(sql) if nl < 0 else nl
+            continue
+        if ch == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                out.append(stmt)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        out.append(tail)
+    return out
+
+
+@dataclass
+class ParsedExport:
+    works: dict[str, dict] = field(default_factory=dict)
+    chapters: list[dict] = field(default_factory=list)
+    versions: list[dict] = field(default_factory=list)
+    illustrations: list[dict] = field(default_factory=list)
+
+
+def parse_d1_export(sql_text: str) -> ParsedExport:
+    """Best-effort parse of INSERT statements from `wrangler d1 export` output."""
+    parsed = ParsedExport()
+    for statement in split_sql_statements(sql_text):
+        match = _INSERT_RE.match(statement.strip())
+        if not match:
+            continue
+        table = match.group(1).lower()
+        if match.group(2):
+            columns = [c.strip().strip("`\"[]") for c in match.group(2).split(",")]
+        else:
+            columns = TABLE_COLUMNS.get(table, [])
+        values = _parse_values(match.group(3))
+        if values is None or len(values) != len(columns):
+            continue
+        row = dict(zip(columns, values))
+        if table == "works":
+            parsed.works[str(row.get("slug"))] = row
+        elif table == "chapters":
+            parsed.chapters.append(row)
+        elif table == "chapter_versions":
+            parsed.versions.append(row)
+        elif table == "paragraph_illustrations":
+            parsed.illustrations.append(row)
+    return parsed
+
+
+def _parse_values(raw: str) -> list | None:
+    out: list = []
+    buf: list[str] = []
+    in_str = False
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if in_str:
+            if ch == "'" and i + 1 < len(raw) and raw[i + 1] == "'":
+                buf.append("'")
+                i += 2
+                continue
+            if ch == "'":
+                in_str = False
+                out.append("".join(buf))
+                buf = []
+                i += 1
+                # Expect a comma or end
+                while i < len(raw) and raw[i] in " ,":
+                    i += 1
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            while buf and buf[-1].isspace():
+                buf.pop()
+            in_str = True
+            i += 1
+            continue
+        if ch == ",":
+            token = "".join(buf).strip()
+            out.append(_token(token))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    token = "".join(buf).strip()
+    if token:
+        out.append(_token(token))
+    return out
+
+
+def _token(token: str):
+    if token.upper() == "NULL":
+        return None
+    if re.match(r"^-?\d+$", token):
+        return int(token)
+    if re.match(r"^-?\d*\.\d+$", token):
+        return float(token)
+    return token
+
+
+def rebuild_from_export(sql_path: Path, out_dir: Path) -> ExportResult:
+    parsed = parse_d1_export(sql_path.read_text(encoding="utf-8", errors="replace"))
+    ensure_dir(out_dir)
+    result = ExportResult(out_dir=out_dir)
+
+    chapter_by_id = {row.get("id"): row for row in parsed.chapters}
+    active_by_chapter: dict = {}
+    for v in parsed.versions:
+        cid = v.get("chapter_id")
+        if cid in chapter_by_id and chapter_by_id[cid].get("active_version_id") == v.get("id"):
+            active_by_chapter[cid] = v
+
+    by_work: dict[str, list[dict]] = {}
+    for cid, chapter in chapter_by_id.items():
+        if chapter.get("archived_at"):
+            continue
+        by_work.setdefault(str(chapter.get("work_id")), []).append(chapter)
+
+    for work_id, chapters in by_work.items():
+        work = next((w for w in parsed.works.values() if str(w.get("id")) == str(work_id)), None)
+        if not work:
+            result.warnings.append(f"work id {work_id} missing from export")
+            continue
+        files: list[ChapterFile] = []
+        for ch in sorted(chapters, key=lambda c: (c.get("volume_num") or 1, c.get("chapter_number") or 0)):
+            version = active_by_chapter.get(ch.get("id"))
+            body = (version or {}).get("body_text") or ""
+            files.append(
+                ChapterFile(
+                    path=Path(f"{int(ch.get('chapter_number') or 1):03d}-{ch.get('slug')}.md"),
+                    rel_path=f"{int(ch.get('chapter_number') or 1):03d}-{ch.get('slug')}.md",
+                    slug=str(ch.get("slug")),
+                    number=int(ch.get("chapter_number") or 1),
+                    title=str(ch.get("title") or "Untitled"),
+                    volume_num=int(ch.get("volume_num") or 1),
+                    volume_label=ch.get("volume_label"),
+                    text=body if body.endswith("\n") else body + "\n",
+                )
+            )
+            if (version or {}).get("storage_mode") == "r2":
+                result.warnings.append(
+                    f"{ch.get('slug')}: body lives in R2 ({version.get('r2_key')}); fetch it from MEDIA_BUCKET"
+                )
+        safe_slug = slugify(str(work.get("slug")), fallback="work")
+        source = WorkSource(
+            directory=out_dir / safe_slug,
+            slug=safe_slug,
+            title=str(work.get("title") or "Untitled"),
+            author=work.get("author"),
+            kind=str(work.get("kind") or "novel"),
+            status=str(work.get("status") or "completed"),
+            summary=work.get("summary"),
+            lang=work.get("lang"),
+            chapters=files,
+        )
+        write_work_dir(out_dir, source, overwrite=True)
+        result.works += 1
+        result.chapters += len(files)
+
+    for path in out_dir.rglob("*.md"):
+        result.bytes += path.stat().st_size
+    return result
+
+
+def backup_state(state_path: Path, out_dir: Path) -> Path:
+    """Copy ingest_state.sqlite3 alongside the export (it holds version audit data)."""
+    import shutil
+
+    ensure_dir(out_dir)
+    if not state_path.exists():
+        raise CliError(f"state file not found: {state_path}")
+    target = out_dir / f"ingest_state-{utcnow().replace(':', '').replace('-', '')}.sqlite3"
+    shutil.copy2(state_path, target)
+    return target

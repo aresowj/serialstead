@@ -1,0 +1,924 @@
+{
+  "_comment": "Crawler fixtures shared by tests/python/test_crawl_parity.py (scripts/lib/crawl.py) and tests/worker/crawl.test.js (src/worker/crawl.ts + htmltext.ts). Expected values are the Python implementation's own output; discovery inputs are served through an injected fetcher so neither suite touches the network. extras keys are camelCase on both sides (pathPrefix). A Discovery also carries author and summary, which are null for a generic anchor list. A list whose anchors number themselves in descending order is reversed into reading order and warns, and expectedChapters is the count the page prints for itself (共N章, N chapters, 最新章节：第N章) or null.",
+  "discovery": [
+    {
+      "name": "generic: folder grouping, junk anchors, chrome tails, heading-preferring dedupe",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><nav><a href=\"/\">首页</a><a href=\"/search?q=1\">搜索</a></nav><div class=\"list\"><a href=\"/book/77/1\">阅读全文</a><a href=\"/book/77/1\">第一章 起风了1,550字·2026.09.21 18:38</a><a href=\"/book/77/2\">第二章 落雨了12,345字·2026.09.22 09:05</a><a href=\"/book/77/3\">第三章 点&nbsp;头</a><a href=\"/book/77/5\">第五章　１５００字·2026.09.25 08:00</a><a href=\"/book/77/12\">第１２页</a><a href=\"/book/77/2#tail\">第二章 落雨了</a><a href=\"/other/9\">番外篇</a><a href=\"#top\">回到顶部</a><a href=\"mailto:site@example.test\">联系站长</a><a href=\"javascript:void(0)\">刷新</a></div><a href=\"https://other.test/book/77/4\">第四章 镜像站</a></body></html>"
+        }
+      },
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/1",
+            "title": "第一章 起风了",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/2",
+            "title": "第二章 落雨了",
+            "number": 3,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/3",
+            "title": "第三章 点 头",
+            "number": 4,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/5",
+            "title": "第五章",
+            "number": 5,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: an expand control makes the list suspect",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书</title></head><body><a href=\"/book/77/1\">第一章</a><a href=\"/book/77/2\">第二章</a><button>展开全部</button></body></html>"
+        }
+      },
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/1",
+            "title": "第一章",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/2",
+            "title": "第二章",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "this page advertises an expand/load-more control, so the link list may be truncated; compare the count below with the site's own chapter count",
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: a page with one link is refused",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><body><a href=\"/book/77/1\">第一章</a></body></html>"
+        }
+      },
+      "expected": {
+        "error": {
+          "message": "Only 1 chapter link(s) found on https://host.test/book/77.",
+          "hint": "Pass --link-pattern (a regex matched against the href or title) to name the chapter URLs, or give the book/TOC page instead of a chapter page."
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: link-pattern selects the chapter urls",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": "^/chapter/",
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><body><a href=\"/chapter/1\">a</a><a href=\"/chapter/2\">b</a><a href=\"/user/9\">c</a></body></html>"
+        }
+      },
+      "note": "a pattern disables the folder grouping, so links in two folders survive",
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": null,
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/chapter/1",
+            "title": "a",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/chapter/2",
+            "title": "b",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //chapter/"
+        ],
+        "extras": {
+          "pathPrefix": "/chapter"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: an invalid link-pattern regex is refused",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": "(",
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><nav><a href=\"/\">首页</a><a href=\"/search?q=1\">搜索</a></nav><div class=\"list\"><a href=\"/book/77/1\">阅读全文</a><a href=\"/book/77/1\">第一章 起风了1,550字·2026.09.21 18:38</a><a href=\"/book/77/2\">第二章 落雨了12,345字·2026.09.22 09:05</a><a href=\"/book/77/3\">第三章 点&nbsp;头</a><a href=\"/book/77/5\">第五章　１５００字·2026.09.25 08:00</a><a href=\"/book/77/12\">第１２页</a><a href=\"/book/77/2#tail\">第二章 落雨了</a><a href=\"/other/9\">番外篇</a><a href=\"#top\">回到顶部</a><a href=\"mailto:site@example.test\">联系站长</a><a href=\"javascript:void(0)\">刷新</a></div><a href=\"https://other.test/book/77/4\">第四章 镜像站</a></body></html>"
+        }
+      },
+      "expected": {
+        "error": {
+          "message": "Invalid --link-pattern regex: missing ), unterminated subpattern at position 0",
+          "hint": ""
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: relative hrefs resolve against the page URL",
+      "url": "https://host.test/shelf/old/book.html",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/shelf/old/book.html": {
+          "url": "https://host.test/shelf/old/book.html",
+          "text": "<html><head><title>旧书</title></head><body><a href=\"chapters/1.html\">第1章</a><a href=\"chapters/2.html\">第2章</a><a href=\"../index.html\">返回书目</a><a href=\"//cdn.test/book.css\">样式</a></body></html>"
+        }
+      },
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/shelf/old/book.html",
+        "title": "旧书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/shelf/old/chapters/1.html",
+            "title": "第1章",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/shelf/old/chapters/2.html",
+            "title": "第2章",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //shelf/old/chapters/"
+        ],
+        "extras": {
+          "pathPrefix": "/shelf/old/chapters"
+        },
+        "calls": [
+          "https://host.test/shelf/old/book.html"
+        ]
+      }
+    },
+    {
+      "name": "generic: a newest-first list is reversed into reading order",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><div class=\"list\"><a href=\"/book/77/9\">第9章 高潮</a><a href=\"/book/77/8\">第8章 追逐</a><a href=\"/book/77/7\">第7章 转折</a><a href=\"/book/77/6\">第6章 相遇</a><a href=\"/book/77/5\">第5章 序曲</a></div></body></html>"
+        }
+      },
+      "note": "the anchors count down, so reading order is the reverse of document order",
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/5",
+            "title": "第5章 序曲",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/6",
+            "title": "第6章 相遇",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/7",
+            "title": "第7章 转折",
+            "number": 3,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/8",
+            "title": "第8章 追逐",
+            "number": 4,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/9",
+            "title": "第9章 高潮",
+            "number": 5,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "chapter list looks newest-first; reversed it into reading order",
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: an oldest-first list keeps its document order",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><div class=\"list\"><a href=\"/book/77/1\">第1章 起风了</a><a href=\"/book/77/2\">第2章 落雨了</a><a href=\"/book/77/3\">第3章 点头</a></div></body></html>"
+        }
+      },
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/1",
+            "title": "第1章 起风了",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/2",
+            "title": "第2章 落雨了",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/3",
+            "title": "第3章 点头",
+            "number": 3,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: an unnumbered list keeps its document order",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><div class=\"list\"><a href=\"/book/77/1\">起风了</a><a href=\"/book/77/2\">落雨了</a><a href=\"/book/77/3\">点头</a><a href=\"/book/77/4\">回头</a></div></body></html>"
+        }
+      },
+      "note": "no anchor states a number, so the order is not guessed",
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/1",
+            "title": "起风了",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/2",
+            "title": "落雨了",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/3",
+            "title": "点头",
+            "number": 3,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/4",
+            "title": "回头",
+            "number": 4,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: a latin list numbered Chapter N is reversed",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><div class=\"list\"><a href=\"/book/77/4\">Chapter 4</a><a href=\"/book/77/3\">Chapter 3</a><a href=\"/book/77/2\">Chapter 2</a><a href=\"/book/77/1\">Chapter 1</a></div></body></html>"
+        }
+      },
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/1",
+            "title": "Chapter 1",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/2",
+            "title": "Chapter 2",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/3",
+            "title": "Chapter 3",
+            "number": 3,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/4",
+            "title": "Chapter 4",
+            "number": 4,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "chapter list looks newest-first; reversed it into reading order",
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: 共261章 announces the total of a truncated list",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><p>共261章 连载中</p><div class=\"list\"><a href=\"/book/77/1\">第1章</a><a href=\"/book/77/2\">第2章</a><a href=\"/book/77/3\">第3章</a><a href=\"/book/77/4\">第4章</a><a href=\"/book/77/5\">第5章</a><a href=\"/book/77/6\">第6章</a><a href=\"/book/77/7\">第7章</a><a href=\"/book/77/8\">第8章</a><a href=\"/book/77/9\">第9章</a><a href=\"/book/77/10\">第10章</a></div></body></html>"
+        }
+      },
+      "note": "ten rendered rows against an announced 261: the gap is the completeness signal",
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": 261,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/1",
+            "title": "第1章",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/2",
+            "title": "第2章",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/3",
+            "title": "第3章",
+            "number": 3,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/4",
+            "title": "第4章",
+            "number": 4,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/5",
+            "title": "第5章",
+            "number": 5,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/6",
+            "title": "第6章",
+            "number": 6,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/7",
+            "title": "第7章",
+            "number": 7,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/8",
+            "title": "第8章",
+            "number": 8,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/9",
+            "title": "第9章",
+            "number": 9,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/10",
+            "title": "第10章",
+            "number": 10,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: an English page announces its chapter count",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><p>87 chapters, ongoing</p><div class=\"list\"><a href=\"/book/77/1\">Chapter 1</a><a href=\"/book/77/2\">Chapter 2</a><a href=\"/book/77/3\">Chapter 3</a></div></body></html>"
+        }
+      },
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": 87,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/1",
+            "title": "Chapter 1",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/2",
+            "title": "Chapter 2",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/3",
+            "title": "Chapter 3",
+            "number": 3,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: the latest-chapter banner announces the count",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><p>最新章节：第98章</p><div class=\"list\"><a href=\"/book/77/96\">第96章</a><a href=\"/book/77/97\">第97章</a><a href=\"/book/77/98\">第98章</a></div></body></html>"
+        }
+      },
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": 98,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/96",
+            "title": "第96章",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/97",
+            "title": "第97章",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/98",
+            "title": "第98章",
+            "number": 3,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    },
+    {
+      "name": "generic: a page that announces nothing declares no total",
+      "url": "https://host.test/book/77",
+      "options": {
+        "adapter": null,
+        "linkPattern": null,
+        "maxTags": 10
+      },
+      "pages": {
+        "https://host.test/book/77": {
+          "url": "https://host.test/book/77",
+          "text": "<html><head><title>某本书 - 站名</title></head><body><p>最近更新</p><div class=\"list\"><a href=\"/book/77/1\">第一章</a><a href=\"/book/77/2\">第二章</a></div></body></html>"
+        }
+      },
+      "expected": {
+        "source": "generic",
+        "workUrl": "https://host.test/book/77",
+        "title": "某本书",
+        "author": null,
+        "summary": null,
+        "status": null,
+        "tags": [],
+        "expectedChapters": null,
+        "targets": [
+          {
+            "url": "https://host.test/book/77/1",
+            "title": "第一章",
+            "number": 1,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          },
+          {
+            "url": "https://host.test/book/77/2",
+            "title": "第二章",
+            "number": 2,
+            "free": true,
+            "blockedReason": "",
+            "wordCount": null
+          }
+        ],
+        "blocked": [],
+        "warnings": [
+          "grouped on the path prefix //book/77/"
+        ],
+        "extras": {
+          "pathPrefix": "/book/77"
+        },
+        "calls": [
+          "https://host.test/book/77"
+        ]
+      }
+    }
+  ],
+  "adapters": [
+    {
+      "url": "https://host.test/book/77",
+      "expected": null
+    }
+  ],
+  "body": [
+    {
+      "name": "prose page: div per paragraph, leaked title, nav and cookie lines",
+      "html": "<html><head><title>第1话 标题1 - 降服干妈的故事 - 爱丽丝书屋</title></head><body><div class=\"ChapterContent_content__tKggX\"><h1>降服干妈的故事</h1><div><p>她说了第一句，灯那么暗，谁的脸都看不真切。</p></div><div>这是第二段，&nbsp;带着&nbsp;不换行空格。</div><blockquote>引文一行</blockquote></div><div>上一章 目录 下一章</div><div>我们使用 Cookie 和浏览器本地存储来保持你的登录状态，详情请参阅 Cookie 政策。</div></body></html>",
+      "expected": {
+        "markdown": "第1话 标题1 - 降服干妈的故事 - 爱丽丝书屋\n\n# 降服干妈的故事\n\n她说了第一句，灯那么暗，谁的脸都看不真切。\n\n这是第二段， 带着 不换行空格。\n\n> 引文一行\n\n上一章 目录 下一章\n\n我们使用 Cookie 和浏览器本地存储来保持你的登录状态，详情请参阅 Cookie 政策。\n",
+        "text": "# 降服干妈的故事\n\n她说了第一句，灯那么暗，谁的脸都看不真切。\n\n这是第二段， 带着 不换行空格。\n\n> 引文一行",
+        "dropped": 2,
+        "jsRendered": false
+      }
+    },
+    {
+      "name": "script-rendered page has no text at all",
+      "html": "<html><head><title>正文</title></head><body><div id=\"postmessage_1\"><div id=\"content_loading\"><p>内容正在加载...</p></div><canvas id=\"canvas_deiy\"></canvas></div><script>var string = 'fh0HEVwETUBTBRsq';</script><script src=\"static/js/no_robot.js\"></script></body></html>",
+      "expected": {
+        "markdown": "正文\n\n内容正在加载...\n",
+        "text": "内容正在加载...",
+        "dropped": 0,
+        "jsRendered": true
+      }
+    },
+    {
+      "name": "markdown-lite: headings, lists, quote, code, entities, image, links",
+      "html": "<html><head><title>Chapter 1 &mdash; The Beginning</title></head><body><h1>Chapter&nbsp;1</h1><h2>Section &amp; Sub</h2><p>First <strong>bold</strong> and <em>italic</em> and <code>x = 1</code>.</p><p>Second paragraph with a <a href=\"/next\">link</a> and an image.</p><p><img src=\"/img/a.png\" alt=\"A pic\"></p><ul><li>one</li><li>two</li></ul><blockquote>quoted line\nsecond line</blockquote><pre>  pre&amp;ssed\n  text</pre><p>Break<br/>here<br>and here</p><hr><p>After the rule.</p><p>Entities: &lt;b&gt; &nbsp;&middot;&hellip;&#8212; 一次&#x6B21;</p></body></html>",
+      "expected": {
+        "markdown": "Chapter 1 — The Beginning\n\n# Chapter 1\n\n## Section & Sub\n\nFirst **bold** and *italic* and `x = 1`.\n\nSecond paragraph with a [link](/next) and an image.\n\n![A pic](/img/a.png)\n\n- one\n\n- two\n\n> quoted line\n> second line\n\n```\n  pre&ssed\n  text\n```\n\nBreak\nhere\nand here\n\n---\n\nAfter the rule.\n\nEntities: <b>  ·…— 一次次\n",
+        "text": "Chapter 1 — The Beginning\n\n# Chapter 1\n\n## Section & Sub\n\nFirst **bold** and *italic* and `x = 1`.\n\nSecond paragraph with a [link](/next) and an image.\n\n![A pic](/img/a.png)\n\n- one\n\n- two\n\n> quoted line\n> second line\n\n```\n  pre&ssed\n  text\n```\n\nBreak\nhere\nand here\n\n---\n\nAfter the rule.\n\nEntities: <b>  ·…— 一次次",
+        "dropped": 0,
+        "jsRendered": false
+      }
+    },
+    {
+      "name": "page chrome dropped, dominant article wins",
+      "html": "<html><head><title>Ignored site title</title></head><body><nav><a href=\"/\">Home</a><a href=\"/about\">About</a></nav><header><h1>Site header</h1></header><footer>Copyright 2026 example</footer><aside>Ads here</aside><form><button>Submit</button><select><option>x</option></select></form><svg><text>not text</text></svg><script>var secret = '<p>not prose</p>';</script><style>p { color: red }</style><article><p>Real article prose that is long enough to dominate the page body text by itself, so the converter picks this subtree.</p><p>Another paragraph inside the article with more than half of the words.</p></article><div>Trailing chrome after the article.</div></body></html>",
+      "expected": {
+        "markdown": "Real article prose that is long enough to dominate the page body text by itself, so the converter picks this subtree.\n\nAnother paragraph inside the article with more than half of the words.\n",
+        "text": "Real article prose that is long enough to dominate the page body text by itself, so the converter picks this subtree.\n\nAnother paragraph inside the article with more than half of the words.",
+        "dropped": 0,
+        "jsRendered": false
+      }
+    },
+    {
+      "name": "CJK paragraphs with full-width space and zero-width junk",
+      "html": "<html><body><div><p>第一章　风起。<span>她低声说：「走吧。」</span></p></div><div><p>第二章　落雨了——谁都没有回头。</p></div><div><p>混​合零宽字符的一行，还有一句英文 mixed in.</p></div></body></html>",
+      "expected": {
+        "markdown": "第一章 风起。她低声说：「走吧。」\n\n第二章 落雨了——谁都没有回头。\n\n混​合零宽字符的一行，还有一句英文 mixed in.\n",
+        "text": "第一章 风起。她低声说：「走吧。」\n\n第二章 落雨了——谁都没有回头。\n\n混合零宽字符的一行，还有一句英文 mixed in.",
+        "dropped": 0,
+        "jsRendered": false
+      }
+    },
+    {
+      "name": "plain text without block tags passes through",
+      "html": "第一章\n\n正文没有标签，只有一行行的纯文本。\n",
+      "expected": {
+        "markdown": "第一章\n\n正文没有标签，只有一行行的纯文本。\n",
+        "text": "第一章\n\n正文没有标签，只有一行行的纯文本。",
+        "dropped": 0,
+        "jsRendered": false
+      }
+    }
+  ]
+}

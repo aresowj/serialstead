@@ -1,0 +1,527 @@
+{
+  "_comment": "Splitter fixtures shared by tests/python/test_bootstrap.py and tests/worker/split.test.js.",
+  "cases": [
+    {
+      "name": "english chapter headings",
+      "text": "Preface text before everything.\n\nChapter 1\n\nFirst body.\n\nChapter 2\n\nSecond body.\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "Chapter 1",
+          "Chapter 2"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": "Preface text before everything."
+      }
+    },
+    {
+      "name": "chinese chapter headings",
+      "text": "序言部分。\n\n第一章 开始\n\n身体一。\n\n第二章 继续\n\n身体二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第一章 开始",
+          "第二章 继续"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": "序言部分。"
+      }
+    },
+    {
+      "name": "japanese wa headings",
+      "text": "第一章 始まり\n\n本文一。\n\n第二章 続き\n\n本文二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第一章 始まり",
+          "第二章 続き"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "japanese ban headings",
+      "text": "第一幕 出会い\n\n本文一。\n\n第二幕 別れ\n\n本文二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第一幕 出会い",
+          "第二幕 別れ"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "bare japanese prologue epilogue",
+      "text": "プロローグ\n\nそれは冬の話。\n\nエピローグ\n\nそれから一年。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "プロローグ",
+          "エピローグ"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "bracket titles with numbers",
+      "text": "【房东的寝取游戏】（01）\n\n内容一。\n\n【另一篇】（02）\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "房东的寝取游戏",
+          "另一篇"
+        ],
+        "numbers": [
+          1,
+          2
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "decorated heading inside a line",
+      "text": "正文 …… **【房东的寝取游戏】（01）**\n\n内容一。\n\n插图 …… **【另一篇】（02）**\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "房东的寝取游戏",
+          "另一篇"
+        ],
+        "numbers": [
+          1,
+          2
+        ],
+        "preamble": "正文 …… **"
+      }
+    },
+    {
+      "name": "equals banner with trailing number",
+      "text": "=====妻子的縫紉課 (3)=====\n\n内容一。\n\n=====第二篇 (4)=====\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "妻子的縫紉課",
+          "第二篇"
+        ],
+        "numbers": [
+          3,
+          4
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "markdown headings",
+      "text": "Intro.\n\n# Chapter One\n\nBody one.\n\n## Chapter Two\n\nBody two.\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "Chapter One",
+          "Chapter Two"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": "Intro."
+      }
+    },
+    {
+      "name": "circled numeral banner",
+      "text": "=====妻子的縫紉課①=====\n\n内容一。\n\n=====另一篇②=====\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "妻子的縫紉課",
+          "另一篇"
+        ],
+        "numbers": [
+          1,
+          2
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "roman numerals",
+      "text": "Chapter IV\n\nBody four.\n\nChapter V\n\nBody five.\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "Chapter IV",
+          "Chapter V"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "cjk numerals",
+      "text": "第十二章 归来\n\n内容一。\n\n第二十三章 离去\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第十二章 归来",
+          "第二十三章 离去"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "full width digits",
+      "text": "第３章 テスト\n\n本文一。\n\n第４章 続き\n\n本文二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第３章 テスト",
+          "第４章 続き"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "bare numbered lines",
+      "text": "1. 开始\n\n内容一。\n\n2. 继续\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "none",
+        "titles": [],
+        "numbers": [],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "no headings small",
+      "text": "Just a short essay with no chapter markers at all. It fits in one chapter.\n",
+      "options": {},
+      "expected": {
+        "strategy": "none",
+        "titles": [],
+        "numbers": [],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "size split",
+      "text": "Sentence number 0 is here to make this paragraph long enough. \n\nSentence number 1 is here to make this paragraph long enough. \n\nSentence number 2 is here to make this paragraph long enough. \n\nSentence number 3 is here to make this paragraph long enough. \n\nSentence number 4 is here to make this paragraph long enough. \n\nSentence number 5 is here to make this paragraph long enough. \n\nSentence number 6 is here to make this paragraph long enough. \n\nSentence number 7 is here to make this paragraph long enough. \n\nSentence number 8 is here to make this paragraph long enough. \n\nSentence number 9 is here to make this paragraph long enough. \n\nSentence number 10 is here to make this paragraph long enough. \n\nSentence number 11 is here to make this paragraph long enough. \n\nSentence number 12 is here to make this paragraph long enough. \n\nSentence number 13 is here to make this paragraph long enough. \n\nSentence number 14 is here to make this paragraph long enough. \n\nSentence number 15 is here to make this paragraph long enough. \n\nSentence number 16 is here to make this paragraph long enough. \n\nSentence number 17 is here to make this paragraph long enough. \n\nSentence number 18 is here to make this paragraph long enough. \n\nSentence number 19 is here to make this paragraph long enough. \n\nSentence number 20 is here to make this paragraph long enough. \n\nSentence number 21 is here to make this paragraph long enough. \n\nSentence number 22 is here to make this paragraph long enough. \n\nSentence number 23 is here to make this paragraph long enough. \n\nSentence number 24 is here to make this paragraph long enough. \n\nSentence number 25 is here to make this paragraph long enough. \n\nSentence number 26 is here to make this paragraph long enough. \n\nSentence number 27 is here to make this paragraph long enough. \n\nSentence number 28 is here to make this paragraph long enough. \n\nSentence number 29 is here to make this paragraph long enough. \n\nSentence number 30 is here to make this paragraph long enough. \n\nSentence number 31 is here to make this paragraph long enough. \n\nSentence number 32 is here to make this paragraph long enough. \n\nSentence number 33 is here to make this paragraph long enough. \n\nSentence number 34 is here to make this paragraph long enough. \n\nSentence number 35 is here to make this paragraph long enough. \n\nSentence number 36 is here to make this paragraph long enough. \n\nSentence number 37 is here to make this paragraph long enough. \n\nSentence number 38 is here to make this paragraph long enough. \n\nSentence number 39 is here to make this paragraph long enough. \n\nSentence number 40 is here to make this paragraph long enough. \n\nSentence number 41 is here to make this paragraph long enough. \n\nSentence number 42 is here to make this paragraph long enough. \n\nSentence number 43 is here to make this paragraph long enough. \n\nSentence number 44 is here to make this paragraph long enough. \n\nSentence number 45 is here to make this paragraph long enough. \n\nSentence number 46 is here to make this paragraph long enough. \n\nSentence number 47 is here to make this paragraph long enough. \n\nSentence number 48 is here to make this paragraph long enough. \n\nSentence number 49 is here to make this paragraph long enough. \n\nSentence number 50 is here to make this paragraph long enough. \n\nSentence number 51 is here to make this paragraph long enough. \n\nSentence number 52 is here to make this paragraph long enough. \n\nSentence number 53 is here to make this paragraph long enough. \n\nSentence number 54 is here to make this paragraph long enough. \n\nSentence number 55 is here to make this paragraph long enough. \n\nSentence number 56 is here to make this paragraph long enough. \n\nSentence number 57 is here to make this paragraph long enough. \n\nSentence number 58 is here to make this paragraph long enough. \n\nSentence number 59 is here to make this paragraph long enough. \n",
+      "options": {
+        "maxBytes": 200
+      },
+      "expected": {
+        "strategy": "size",
+        "titles": [
+          "Part 1",
+          "Part 2",
+          "Part 3",
+          "Part 4",
+          "Part 5",
+          "Part 6",
+          "Part 7",
+          "Part 8",
+          "Part 9",
+          "Part 10",
+          "Part 11",
+          "Part 12",
+          "Part 13",
+          "Part 14",
+          "Part 15",
+          "Part 16",
+          "Part 17",
+          "Part 18"
+        ],
+        "numbers": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "prefix text preserved",
+      "text": "前言 belongs before the first heading.\n\n第一章 一\n\n内容。\n\n第二章 二\n\n内容。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第一章 一",
+          "第二章 二"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": "前言 belongs before the first heading."
+      }
+    },
+    {
+      "name": "upper case headings",
+      "text": "THE BEGINNING OF THINGS\n\nBody one.\n\nTHE MIDDLE AGAIN\n\nBody two.\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "THE BEGINNING OF THINGS",
+          "THE MIDDLE AGAIN"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "heading with prefix inside line",
+      "text": "正文 …… 【第一话】 开始\n\n内容一。\n\n正文 …… 【第二话】 继续\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第一话",
+          "第二话"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": "正文 ……"
+      }
+    },
+    {
+      "name": "part headings",
+      "text": "Part One\n\nBody one.\n\nPart Two\n\nBody two.\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "Part One",
+          "Part Two"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "bracket plus enclosed numeral",
+      "text": "【标题】①\n\n内容一。\n\n【标题二】②\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "标题",
+          "标题二"
+        ],
+        "numbers": [
+          1,
+          2
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "jie headings",
+      "text": "第一節 测试\n\n内容一。\n\n第二節 继续\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第一節 测试",
+          "第二節 继续"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "japanese volume headings",
+      "text": "第1巻 旅立ち\n\n本文一。\n\n第2巻 帰還\n\n本文二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第1巻 旅立ち",
+          "第2巻 帰還"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "text after heading on same line",
+      "text": "第1章 开始\n\n内容一。\n\n第2章 继续\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第1章 开始",
+          "第2章 继续"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "cjk bare numbered list",
+      "text": "1、序\n\n内容一。\n\n2、续\n\n内容二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "none",
+        "titles": [],
+        "numbers": [],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "epilogue with subtitle",
+      "text": "エピローグ　終わりに\n\n本文一。\n\nプロローグ　始まりに\n\n本文二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "エピローグ　終わりに",
+          "プロローグ　始まりに"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "japanese quoted title",
+      "text": "第十二話「旅立ち」\n\n本文一。\n\n第十三話「帰還」\n\n本文二。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第十二話 「旅立ち」",
+          "第十三話 「帰還」"
+        ],
+        "numbers": [
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "mixed families",
+      "text": "第一章 一\n\n内容一。\n\nChapter 2\n\nBody two.\n\n=====三=====\n\n内容三。\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "第一章 一",
+          "Chapter 2",
+          "三"
+        ],
+        "numbers": [
+          null,
+          null,
+          null
+        ],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "single heading only",
+      "text": "第一章 唯一\n\n内容只有一章。\n",
+      "options": {},
+      "expected": {
+        "strategy": "none",
+        "titles": [],
+        "numbers": [],
+        "preamble": ""
+      }
+    },
+    {
+      "name": "trailing number with roman",
+      "text": "=====Book (IV)=====\n\nBody one.\n\n=====Next (V)=====\n\nBody two.\n",
+      "options": {},
+      "expected": {
+        "strategy": "headings",
+        "titles": [
+          "Book",
+          "Next"
+        ],
+        "numbers": [
+          4,
+          5
+        ],
+        "preamble": ""
+      }
+    }
+  ]
+}

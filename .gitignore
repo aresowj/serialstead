@@ -1,0 +1,55 @@
+# dependencies
+node_modules/
+
+# local secrets / wrangler state
+.dev.vars
+.deploy.vars
+.deploy.vars.*
+!.deploy.vars.example
+.wrangler/
+.wrangler.toml
+
+# local library state and generated content (NEVER commit private content)
+ingest_state.sqlite3
+ingest_state.sqlite3-*
+*.sqlite3-wal
+*.sqlite3-shm
+bootstrap-plan.yaml
+bootstrap-plan.json
+out/
+library/
+stage/
+backups/
+_sql/
+_fake_r2/
+
+# python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# tooling / OS
+.DS_Store
+coverage/
+dist/
+.vscode/
+.idea/
+
+# Source faces for scripts/build_fonts.py (8-35 MB each). The subset WOFF2
+# outputs under public/fonts are committed; the originals are not.
+fonts-src/
+
+# Unihan archive for scripts/build_tag_t2s.py (~50 MB unpacked). The generated
+# tables are committed; the download is not.
+unihan-src/
+
+# Generated deploy configs (identity values from the environment).
+wrangler.deploy.json
+wrangler.deploy.jsonc
+
+# native iOS / Xcode build artifacts
+# ios/App sources are committed; ios/.gitignore excludes generated files.
+Pods/
+DerivedData/
+*.xcarchive
+*.xcuserdata/
