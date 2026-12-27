@@ -19,13 +19,19 @@ test("guests can open the library, create and import UI, search and read", async
     assert.match(html, /Serialstead Demo/);
   }
   const { items } = await (await request("/api/works")).json();
-  assert.deepEqual(items.map(w => w.chapterCount), [12, 29, 61]);
+  assert.deepEqual(items.map(w => w.chapterCount), [12, 29, 61, 100, 11]);
   for (const work of items) {
     const cover = await request(work.coverUrl);
-    assert.match(cover.headers.get("content-type"), /^image\/svg\+xml/);
-    assert.match(await cover.text(), /<svg /);
+    if (work.coverUrl.endsWith(".jpg")) {
+      assert.equal(cover.headers.get("content-type"), "image/jpeg");
+      assert.equal(new DataView(await cover.arrayBuffer()).getUint16(0), 0xffd8);
+    } else assert.match(await cover.text(), /<svg /);
     const chapter = await (await request(`/api/works/${work.slug}/chapters/1`)).json();
     assert.ok(chapter.body.length > 500);
+  }
+  for (const path of ["alice/chapters/2", "pride-and-prejudice/chapters/34"]) {
+    const { illustrations } = await (await request("/api/works/" + path)).json();
+    assert.equal((await request(illustrations[0].url)).headers.get("content-type"), "image/jpeg");
   }
   const hits = await (await request("/api/search?q=Darcy")).json();
   assert.ok(hits.items.some(hit => hit.workSlug === "pride-and-prejudice"));

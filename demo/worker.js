@@ -56,7 +56,11 @@ app.get("/api/works/:slug/chapters/:id/versions/1", c => {
 
 app.get("/api/works/:slug/bookmarks", c => c.json({ items: [] }));
 app.get("/api/works/:slug/chapters/:id/bookmarks", c => c.json({ items: [] }));
-app.get("/api/media/covers/:file", c => {
+app.get("/api/media/:kind/:file", c => {
+  if (c.req.path.endsWith(".jpg") && typeof pages[c.req.path] === "string") {
+    return new Response(Uint8Array.from(atob(pages[c.req.path]), ch => ch.charCodeAt(0)),
+      { headers: { "Content-Type": "image/jpeg" } });
+  }
   const svg = pages[c.req.path];
   if (typeof svg !== "string") return apiError(404, "not_found", "Unknown cover");
   return new Response(svg, { headers: {

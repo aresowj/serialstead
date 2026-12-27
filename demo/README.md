@@ -34,7 +34,7 @@ redeploy automatically. The run summary contains the public URL.
 
 ## Text sources
 
-Project Gutenberg identifies these English texts as public domain in the
+Project Gutenberg identifies the English and Chinese texts as public domain in the
 United States. Check local copyright terms before hosting elsewhere.
 The copies omit distribution notices, front matter and illustration captions.
 Chapter headings are normalized for the reader.
@@ -42,3 +42,11 @@ Chapter headings are normalized for the reader.
 - [Alice’s Adventures in Wonderland](https://www.gutenberg.org/ebooks/11) by Lewis Carroll
 - [Frankenstein](https://www.gutenberg.org/ebooks/84) by Mary Shelley
 - [Pride and Prejudice](https://www.gutenberg.org/ebooks/1342) by Jane Austen
+- [西遊記](https://www.gutenberg.org/ebooks/23962) by 吳承恩, original Chinese
+- [坊っちゃん](https://www.aozora.gr.jp/cards/000148/card752.html) by 夏目漱石, original Japanese with ruby readings and editorial notes omitted. See [Aozora Bunko reuse guidance](https://www.aozora.gr.jp/guide/kijyunn.html).
+
+## Historical artwork
+
+- [Arthur Rackham’s Alice](https://www.gutenberg.org/ebooks/28885), cover and The Pool of Tears in chapter 2.
+- [Hugh Thomson’s Pride and Prejudice](https://www.gutenberg.org/ebooks/1342), peacock cover and Reading Jane’s Letters in chapter 34.
+- [Eighteenth-century Journey to the West woodblock](https://commons.wikimedia.org/wiki/File:Journey.jpg), used as the cover.
