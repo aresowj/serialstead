@@ -19,7 +19,7 @@ test("guests can open the library, create and import UI, search and read", async
     assert.match(html, /Serialstead Demo/);
   }
   const { items } = await (await request("/api/works")).json();
-  assert.deepEqual(items.map(w => w.chapterCount), [12, 29, 61, 100, 11]);
+  assert.deepEqual(items.map(w => w.chapterCount), [12, 29, 61, 100, 11, 9, 19, 5]);
   for (const work of items) {
     const cover = await request(work.coverUrl);
     if (work.coverUrl.endsWith(".jpg")) {

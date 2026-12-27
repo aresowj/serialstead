@@ -51,5 +51,5 @@ jobs:
           bash demo/deploy.sh
           url="https://$DEPLOY_HOSTNAME"
           echo "Demo URL: $url" >> "$GITHUB_STEP_SUMMARY"
-          curl -fsS --retry 5 --retry-all-errors "$url/api/works" | jq -e '.items | length == 5'
+          curl -fsS --retry 5 --retry-all-errors "$url/api/works" | jq -e '.items | length == 8'
           [[ "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$url/api/import")" == 403 ]]
