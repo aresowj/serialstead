@@ -1,3 +1,4 @@
+import { isDemo, demoNotice } from "../lib/demo.js";
 /**
  * Paste-and-parse import wizard (client only, no dependencies).
  *
@@ -416,7 +417,7 @@ export async function renderImport(root, { prefs, search } = {}) {
       html: icon("arrowLeft"),
       onclick: () => navigate("/"),
     }),
-    el("div", {}, el("h1", { class: "page-title", style: "font-size:1.5rem" }, t("import.title")), el("p", { class: "page-sub" }, t("import.subtitle"))),
+    el("div", {}, el("h1", { class: "page-title", style: "font-size:1.5rem" }, t("import.title")), el("p", { class: "page-sub" }, isDemo() ? demoNotice : t("import.subtitle"))),
   );
   const steps = el("div", { class: "chip-row", role: "group", "aria-label": t("import.steps") });
   const body = el("div", {});
@@ -561,7 +562,7 @@ export async function renderImport(root, { prefs, search } = {}) {
     });
 
     const fileInput = el("input", {
-      type: "file",
+      type: "file", disabled: isDemo(),
       accept: ".txt,.md,.markdown,.html,.htm,text/plain,text/markdown,text/html",
       "aria-label": t("import.file-label"),
     });
@@ -596,7 +597,7 @@ export async function renderImport(root, { prefs, search } = {}) {
     urlInput.addEventListener("input", () => {
       state.fromUrl = urlInput.value.trim();
     });
-    const fetchButton = el("button", { class: "btn", type: "button" }, t("import.fetch"));
+    const fetchButton = el("button", { class: "btn", type: "button", disabled: isDemo() }, t("import.fetch"));
     fetchButton.addEventListener("click", async () => {
       const url = urlInput.value.trim();
       if (!url) {
@@ -628,7 +629,7 @@ export async function renderImport(root, { prefs, search } = {}) {
       }
     });
 
-    const tocButton = el("button", { class: "btn", type: "button" }, t("import.crawl"));
+    const tocButton = el("button", { class: "btn", type: "button", disabled: isDemo() }, t("import.crawl"));
     tocButton.addEventListener("click", async () => {
       const url = urlInput.value.trim();
       if (!url) {
@@ -1098,7 +1099,7 @@ export async function renderImport(root, { prefs, search } = {}) {
       summary,
       el("div", { class: "settings-group", style: "display:flex;gap:.5rem;justify-content:flex-end;flex-wrap:wrap" },
         el("button", { class: "btn", type: "button", onclick: () => { state.step = 3; render(); } }, t("import.back")),
-        el("button", { class: "btn btn-primary", type: "button", onclick: (ev) => commit(ev.currentTarget) }, t("import.import")),
+        el("button", { class: "btn btn-primary", type: "button", disabled: isDemo(), onclick: (ev) => commit(ev.currentTarget) }, t("import.import")),
       ),
     );
   }

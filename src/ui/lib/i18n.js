@@ -13,6 +13,7 @@
  */
 
 import { store } from "./store.js";
+import { isDemo } from "./demo.js";
 import en from "../locales/en.js";
 import zhHans from "../locales/zh-Hans.js";
 import zhHant from "../locales/zh-Hant.js";
@@ -49,7 +50,7 @@ let locale = readLocale();
 
 function readLocale() {
   const saved = store.get(KEY, null);
-  return LOCALES.includes(saved) ? saved : DEFAULT_LOCALE;
+  return LOCALES.includes(saved) ? saved : isDemo() ? "en" : DEFAULT_LOCALE;
 }
 
 /** The locale in use right now. */

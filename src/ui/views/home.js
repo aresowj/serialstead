@@ -1,3 +1,4 @@
+import { isDemo, demoNotice } from "../lib/demo.js";
 /** Home / library view: continue reading, filters, grid or list. */
 
 import { api } from "../lib/api.js";
@@ -75,7 +76,7 @@ export async function renderHome(root, { prefs, initialQuery = "", savePrefs, re
   const head = el(
     "header",
     { style: "display:flex;align-items:flex-start;justify-content:space-between;gap:.75rem;margin:.5rem 0 1rem" },
-    el("div", {}, el("h1", { class: "page-title", style: "font-size:1.85rem" }, t("nav.library")), el("p", { class: "page-sub" }, t("home.subtitle"))),
+    el("div", {}, el("h1", { class: "page-title", style: "font-size:1.85rem" }, t("nav.library")), el("p", { class: "page-sub" }, isDemo() ? demoNotice : t("home.subtitle"))),
     el(
       "div",
       { style: "display:flex;gap:.15rem", role: "group", "aria-label": t("home.actions") },
@@ -300,7 +301,7 @@ export async function renderHome(root, { prefs, initialQuery = "", savePrefs, re
       "aria-label": t("newwork.label-chapter"),
     });
 
-    const save = el("button", { class: "btn btn-primary", type: "button" }, t("newwork.create"));
+    const save = el("button", { class: "btn btn-primary", type: "button", disabled: isDemo() }, t("newwork.create"));
     let dialog;
     const cancel = el("button", { class: "btn", type: "button", onclick: () => dialog.close() }, t("action.cancel"));
     save.addEventListener("click", async () => {
@@ -343,6 +344,7 @@ export async function renderHome(root, { prefs, initialQuery = "", savePrefs, re
       field(t("newwork.label-tags"), tags),
       field(t("newwork.label-chapter"), chapter),
     );
+    if (isDemo()) body.prepend(el("p", { class: "page-sub" }, demoNotice));
     dialog = sheet({ title: t("newwork.title"), body, footer: [cancel, save], initialFocus: title });
   }
 

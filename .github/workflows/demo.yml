@@ -1,0 +1,58 @@
+name: demo
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Refresh the demo daily so it cannot drift from main.
+    - cron: "17 4 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "demo/**"
+      - "src/**"
+      - "public/**"
+      - "migrations/**"
+      - "tests/worker/harness.mjs"
+      - "package*.json"
+      - "wrangler.demo.json"
+      - ".github/workflows/demo.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-demo
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: demo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check:ui
+      - run: node demo/build.mjs
+      - run: node --test demo/test.mjs
+      - name: Publish read-only Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEPLOY_HOSTNAME: ${{ vars.DEPLOY_HOSTNAME }}
+          WORKER_NAME: ${{ vars.WORKER_NAME }}
+          APP_NAME: ${{ vars.APP_NAME }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "::warning::Demo credentials missing. Skipping publish."
+            exit 0
+          fi
+          bash demo/deploy.sh
+          url="https://$DEPLOY_HOSTNAME"
+          echo "Demo URL: $url" >> "$GITHUB_STEP_SUMMARY"
+          curl -fsS --retry 5 --retry-all-errors "$url/api/works" | jq -e '.items | length == 8'
+          [[ "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$url/api/import")" == 403 ]]

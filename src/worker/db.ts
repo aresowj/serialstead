@@ -3569,7 +3569,7 @@ async function searchShortQuery(
  * FTS5's built-in snippet() cuts trigram tokens oddly (e.g. "searchabletok"),
  * so we compute a clean, escaped window ourselves.
  */
-function buildSnippet(body: string, query: string): string {
+export function buildSnippet(body: string, query: string): string {
   const terms = query
     .split(/["'\s]+/)
     .map((t) => t.trim())
