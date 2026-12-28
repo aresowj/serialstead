@@ -48,6 +48,7 @@ from lib.wrangler import (  # noqa: E402
     Wrangler,
     ensure_wrangler_config,
     find_wrangler,
+    import_bindings,
     resolve_r2_bucket,
 )
 
@@ -113,16 +114,14 @@ def add_wrangler_args(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--db", metavar="NAME", help="D1 database name (e.g. library)")
     group.add_argument("--remote", action="store_true", help="Target the remote D1 database (default: local)")
     group.add_argument("--wrangler-bin", metavar="PATH", help="wrangler executable (default: node_modules/.bin/wrangler)")
-    group.add_argument("--config", metavar="PATH", help="wrangler config path passed via WRANGLER_CONFIG")
+    group.add_argument("--config", metavar="PATH", help="Wrangler config for both D1 and R2")
     group.add_argument("--schema", metavar="PATH", default=str(DEFAULT_SCHEMA), help="schema.sql path (bootstrap)")
     group.add_argument("--verbose", "-v", action="store_true", help="echo wrangler commands")
 
 
-def make_wrangler(args: argparse.Namespace, *, require_db: bool = True) -> Wrangler | None:
+def make_wrangler(args: argparse.Namespace, state: IngestState, out: Out) -> Wrangler:
     if not getattr(args, "db", None):
-        if require_db:
-            raise CliError("--db is required when applying to D1", hint="Example: --db library")
-        return None
+        raise CliError("--db is required when applying to D1", hint="Example: --db library")
     bin_path = find_wrangler(args.wrangler_bin) if args.wrangler_bin else find_wrangler()
     # Remote commands need the rendered config (real binding ids); the committed
     # wrangler.jsonc only has placeholders, which Cloudflare rejects with 7404.
@@ -130,10 +129,18 @@ def make_wrangler(args: argparse.Namespace, *, require_db: bool = True) -> Wrang
         explicit=getattr(args, "config", None),
         remote=bool(getattr(args, "remote", False)),
     )
-    if config:
-        os.environ["WRANGLER_CONFIG"] = str(config)
+    config = (config or ROOT / "wrangler.jsonc").expanduser().resolve()
+    bucket = getattr(args, "r2_bucket", None) or os.environ.get("LIBRARY_R2_BUCKET") or os.environ.get("R2_BUCKET_NAME")
+    database_id, bucket = import_bindings(config, args.db, remote=args.remote, bucket=bucket or None)
+    scope = "remote" if args.remote else "local"
+    # Wrangler keeps local storage relative to the selected project.
+    local_root = None if args.remote else str(config.parent)
+    state.bind_target(json.dumps([scope, database_id, bucket, local_root]))
+    out.info(f"Target: {scope} D1 {args.db} ({database_id}), R2 {bucket or 'disabled'}")
     return Wrangler(
         bin=bin_path,
+        extra_args=("--config", str(config)),
+        bucket=bucket,
         db=args.db,
         cwd=ROOT,
         remote=bool(getattr(args, "remote", False)),
@@ -274,9 +281,13 @@ def cmd_bootstrap(args: argparse.Namespace, out: Out) -> int:
         state.close()
         return fail("--db is required with --apply", "Example: --apply --db library [--remote]")
 
+    wrangler = make_wrangler(args, state, out)
+    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (stage_dir / "_sql")
     if args.resume:
         latest = state.latest_resumable_run("bootstrap")
         if latest:
+            if latest["source_dir"] != str(raw_dir) or latest["out_dir"] != str(out_dir):
+                raise CliError("Resume requires the original --raw-dir and --out-dir.")
             run_id = str(latest["id"])
             out.info(f"Resuming run {run_id}")
         else:
@@ -286,12 +297,8 @@ def cmd_bootstrap(args: argparse.Namespace, out: Out) -> int:
                 "the interrupted run used."
             )
 
-    state.begin_run(run_id, "bootstrap", source_dir=str(raw_dir), out_dir=str(Path(args.out_dir or stage_dir / "_sql")))
-
-    wrangler = make_wrangler(args)
-    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (stage_dir / "_sql")
     out_dir.mkdir(parents=True, exist_ok=True)
-    r2_bucket = args.r2_bucket or os.environ.get("LIBRARY_R2_BUCKET") or resolve_r2_bucket("MEDIA_BUCKET")
+    r2_bucket = wrangler.bucket
 
     try:
         result = bs.run_full_bootstrap(
@@ -347,7 +354,7 @@ def cmd_bootstrap(args: argparse.Namespace, out: Out) -> int:
             ["table", "expected", "actual", "status"],
         )
     if result.get("uploads"):
-        if args.r2_bucket or os.environ.get("LIBRARY_R2_BUCKET") or resolve_r2_bucket("MEDIA_BUCKET"):
+        if r2_bucket:
             out.info(f"R2 assets uploaded: {len(result['uploads'])}")
         else:
             out.warn(
@@ -386,10 +393,10 @@ def cmd_ingest(args: argparse.Namespace, out: Out) -> int:
     except CliError as exc:
         return fail(str(exc), exc.hint)
     state = resolve_state(args)
-    wrangler = None
-    if args.db:
-        wrangler = make_wrangler(args)
-    r2_bucket = args.r2_bucket or os.environ.get("LIBRARY_R2_BUCKET") or resolve_r2_bucket("MEDIA_BUCKET")
+    wrangler = make_wrangler(args, state, out) if args.db else None
+    r2_bucket = wrangler.bucket if wrangler else (
+        args.r2_bucket or os.environ.get("LIBRARY_R2_BUCKET") or resolve_r2_bucket("MEDIA_BUCKET")
+    )
 
     try:
         result = ing.run_ingest(
@@ -398,6 +405,7 @@ def cmd_ingest(args: argparse.Namespace, out: Out) -> int:
             state=state,
             wrangler=wrangler,
             prune=args.prune,
+            allow_empty_prune=args.allow_empty_prune,
             split_pattern=args.split_pattern,
             split_literal=args.split_literal,
             r2_spillover=args.r2_spillover,
@@ -729,6 +737,7 @@ def cmd_rollback(args: argparse.Namespace, out: Out) -> int:
     if args.body_file:
         body_text = Path(args.body_file).expanduser().read_text(encoding="utf-8")
     try:
+        wrangler = make_wrangler(args, state, out) if args.apply else None
         result = rb.plan_rollback(
             work_slug=args.work,
             chapter_slug=args.chapter,
@@ -746,8 +755,7 @@ def cmd_rollback(args: argparse.Namespace, out: Out) -> int:
         if result.storage_mode == "inline" and body_text is None:
             out.warn("No --body-file supplied: FTS will be cleared but not rebuilt for this chapter.")
             out.info("  Pass --body-file <snapshot.md> to rebuild the search index.")
-        if args.apply:
-            wrangler = make_wrangler(args)
+        if wrangler:
             run_id = rb.new_run_id("rollback")
             state.begin_run(run_id, "rollback")
             rb.apply_rollback(wrangler, result, state=state, run_id=run_id)
@@ -770,13 +778,23 @@ def cmd_rollback(args: argparse.Namespace, out: Out) -> int:
 
 
 # ---- export -------------------------------------------------------------------
+def export_bucket(args: argparse.Namespace) -> tuple[Path | None, str | None]:
+    selected = args.config or os.environ.get("WRANGLER_CONFIG")
+    config = Path(selected).expanduser().resolve() if selected else None
+    bucket = args.r2_bucket or os.environ.get("LIBRARY_R2_BUCKET")
+    return config, resolve_r2_bucket(config=config, bucket=bucket)
+
+
 def cmd_export(args: argparse.Namespace, out: Out) -> int:
     out_dir = Path(args.out_dir).expanduser().resolve()
     mode = args.mode
 
     if mode == "r2-verify":
         try:
-            report = rb2.verify_backup(out_dir)
+            parsed = None
+            if args.export_file:
+                parsed = ex.parse_d1_export(Path(args.export_file).expanduser().read_text(encoding="utf-8"))
+            report = rb2.verify_backup(out_dir, parsed)
         except CliError as exc:
             return fail(str(exc), exc.hint, exc.exit_code)
         out.info(f"R2 backup at {out_dir}")
@@ -789,12 +807,16 @@ def cmd_export(args: argparse.Namespace, out: Out) -> int:
             out.warn(f"  sha256 mismatches: {len(report['corrupt'])}")
             for key in report["corrupt"][:10]:
                 out.info(f"    - {key}")
+        for key, ids in report["shared_keys"].items():
+            out.warn(f"  shared R2 key {key} for chapter version IDs {ids}")
+        if report["mismatched_versions"]:
+            out.warn(f"  missing or mismatched R2 bodies for chapter version IDs {report['mismatched_versions']}")
         if args.json:
             out.data(report)
         return 0 if report["ok"] else 2
 
     if mode == "r2-restore":
-        bucket = args.r2_bucket or os.environ.get("LIBRARY_R2_BUCKET") or resolve_r2_bucket("MEDIA_BUCKET")
+        config, bucket = export_bucket(args)
         if not bucket:
             return fail("no R2 bucket configured", "Pass --r2-bucket <bucket-name>.")
         try:
@@ -803,6 +825,7 @@ def cmd_export(args: argparse.Namespace, out: Out) -> int:
                 bucket=bucket,
                 remote=args.remote or not args.local,
                 wrangler_bin=find_wrangler(args.wrangler_bin),
+                config=config,
                 verify=not args.no_verify,
                 dry_run=args.dry_run,
                 progress=not args.quiet,
@@ -836,7 +859,7 @@ def cmd_export(args: argparse.Namespace, out: Out) -> int:
                 cf_cookie=args.cf_cookie,
                 cli_token=args.cli_token,
                 include_versions=not args.no_versions,
-                progress=not args.quiet,
+                progress=not (args.quiet or args.json),
             )
         except CliError as exc:
             return fail(str(exc), exc.hint, exc.exit_code)
@@ -849,11 +872,13 @@ def cmd_export(args: argparse.Namespace, out: Out) -> int:
             out.info(f"State snapshot: {backup}")
         except CliError as exc:
             out.warn(str(exc))
+            result.warnings.append(str(exc))
         finally:
             state.close()
         if args.json:
-            out.data({"works": result.works, "chapters": result.chapters, "bytes": result.bytes, "out_dir": str(out_dir)})
-        return 0
+            out.data({"works": result.works, "chapters": result.chapters, "bytes": result.bytes,
+                      "out_dir": str(out_dir), "warnings": result.warnings})
+        return 2 if result.warnings else 0
 
     if mode == "d1-workflow":
         if not args.db:
@@ -863,7 +888,7 @@ def cmd_export(args: argparse.Namespace, out: Out) -> int:
             out_dir / "d1-export.sql",
             remote=args.remote,
             wrangler_bin=find_wrangler(args.wrangler_bin),
-            config=args.config,
+            config=str(ensure_wrangler_config(explicit=args.config, remote=args.remote) or ROOT / "wrangler.jsonc"),
         )
         script_path = out_dir / "d1-export.sh"
         script_path.parent.mkdir(parents=True, exist_ok=True)
@@ -898,8 +923,9 @@ def cmd_export(args: argparse.Namespace, out: Out) -> int:
             out.warn(w)
         out.info(f"Rebuilt {result.works} work(s), {result.chapters} chapter(s) → {out_dir}")
         if args.json:
-            out.data({"works": result.works, "chapters": result.chapters, "out_dir": str(out_dir)})
-        return 0
+            out.data({"works": result.works, "chapters": result.chapters, "out_dir": str(out_dir),
+                      "warnings": result.warnings})
+        return 2 if result.warnings else 0
 
     if mode == "r2":
         return _export_r2(args, out, out_dir)
@@ -909,7 +935,7 @@ def cmd_export(args: argparse.Namespace, out: Out) -> int:
 
 def _export_r2(args: argparse.Namespace, out: Out, out_dir: Path) -> int:
     """Back up every R2 object the library references (or the whole bucket)."""
-    bucket = args.r2_bucket or os.environ.get("LIBRARY_R2_BUCKET") or resolve_r2_bucket("MEDIA_BUCKET")
+    config, bucket = export_bucket(args)
     if not bucket:
         return fail(
             "no R2 bucket configured",
@@ -941,6 +967,7 @@ def _export_r2(args: argparse.Namespace, out: Out, out_dir: Path) -> int:
             bucket=bucket,
             remote=args.remote or not args.local,
             wrangler_bin=find_wrangler(args.wrangler_bin),
+            config=config,
             mode=r2_mode,
             keys=keys,
             prefix=args.r2_prefix or "",
@@ -1083,7 +1110,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="treat every text/markdown file as its own work, even when a folder holds several",
     )
-    p.add_argument("--r2-spillover", action="store_true", help="store chapters >80 KB in R2 instead of erroring")
+    p.add_argument("--r2-spillover", action="store_true", help="use R2 above the inline body or SQL size limit")
     p.add_argument("--r2-bucket", metavar="NAME", help="R2 bucket name (default: from wrangler.jsonc)")
     p.add_argument(
         "--no-generated-covers",
@@ -1115,8 +1142,10 @@ def build_parser() -> argparse.ArgumentParser:
     split = p.add_mutually_exclusive_group()
     split.add_argument("--split-pattern", metavar="REGEX", help="split oversized monolithic files on this heading regex")
     split.add_argument("--split-literal", metavar="TEXT", help="split oversized monolithic files on this exact line")
-    p.add_argument("--prune", action="store_true", help="soft-archive chapters whose files disappeared")
-    p.add_argument("--r2-spillover", action="store_true", help="store chapters >80 KB in R2")
+    p.add_argument("--prune", action="store_true", help="soft-archive missing chapters owned by this source")
+    p.add_argument("--allow-empty-prune", action="store_true",
+                   help="with --prune, allow archiving all chapters from an empty source")
+    p.add_argument("--r2-spillover", action="store_true", help="use R2 above the inline body or SQL size limit")
     p.add_argument("--r2-bucket", metavar="NAME", help="R2 bucket name for spillover (default: from wrangler.jsonc)")
     p.add_argument(
         "--no-generated-covers",
@@ -1164,6 +1193,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", required=True, metavar="DIR")
     p.add_argument("--body-file", metavar="FILE", help="target snapshot body (for FTS rebuild)")
     p.add_argument("--title", metavar="TEXT", help="chapter title for the FTS row")
+    p.add_argument("--r2-bucket", metavar="NAME", help="bucket used for this target during ingest")
     p.add_argument("--apply", action="store_true", help="execute the rollback SQL against D1")
     p.add_argument("--force", action="store_true", help="emit SQL even without a local state record")
     add_wrangler_args(p)
@@ -1184,7 +1214,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-verify", action="store_true", help="skip sha256 checks on restore (mode=r2-restore)")
     p.add_argument("--dry-run", action="store_true", help="list what would upload (mode=r2-restore)")
     p.add_argument("--export-file", metavar="FILE",
-                   help="D1 export .sql to parse (mode=sql-parse) or read R2 keys from (mode=r2)")
+                   help="D1 dump to reconstruct (sql-parse), discover objects (r2), or audit version hashes (r2-verify)")
     p.add_argument("--r2-bucket", metavar="NAME",
                    help="R2 bucket (mode=r2 / d1-workflow; default: from wrangler.jsonc)")
     p.add_argument("--r2-all", action="store_true",

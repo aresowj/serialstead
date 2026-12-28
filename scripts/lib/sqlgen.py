@@ -17,13 +17,13 @@ from pathlib import Path
 from typing import Iterable
 
 from .util import (
-    CHAPTER_INLINE_LIMIT_BYTES,
     MAX_BATCH_BYTES,
     MAX_BATCH_STATEMENTS,
     MAX_ROW_BYTES,
     MAX_STATEMENT_BYTES,
     CliError,
     tag_tokens,
+    utcnow,
     utf8_len,
     write_text_atomic,
 )
@@ -277,6 +277,26 @@ def insert_version_sql(
     return sql
 
 
+def chapter_spill_key(
+    *, work_slug: str, chapter_slug: str, content_hash: str, body: str, word_count: int,
+    source_filename: str, inline_limit: int, auto_version: bool,
+) -> str | None:
+    """Choose storage using the actual quoted INSERT, including the replay guard."""
+    size = utf8_len(body)
+    if size <= inline_limit and size < MAX_STATEMENT_BYTES:
+        # Bootstrap inserts v1. Ingest computes the number in SQL, so its length
+        # is independent of the local version. UTC timestamps have fixed width.
+        sql = insert_version_sql(
+            work_slug=work_slug, chapter_slug=chapter_slug, version_num=1,
+            content_hash=content_hash, storage_mode="inline", body_text=body, r2_key=None,
+            word_count=word_count, source_filename=source_filename, now=utcnow(),
+            preserve_existing=not auto_version, auto_version=auto_version,
+        )
+        if utf8_len(sql) < MAX_STATEMENT_BYTES:
+            return None
+    return f"chapters/{work_slug}/{chapter_slug}/{content_hash}.md"
+
+
 def activate_latest_version_sql(*, work_slug: str, chapter_slug: str, now: str) -> str:
     """Point a chapter at its highest version number.
 
@@ -326,10 +346,17 @@ def fts_insert_sql(work_slug: str, chapter_slug: str, title: str, body_text: str
         if guarded
         else ""
     )
-    return (
+    prefix = (
         "INSERT INTO chapters_fts (work_slug, chapter_slug, title, body_text) "
-        f"SELECT {quote(work_slug)}, {quote(chapter_slug)}, {quote(title)}, {quote(body_text)}{guard};"
+        f"SELECT {quote(work_slug)}, {quote(chapter_slug)}, {quote(title)}, "
     )
+    # A 20,000-character excerpt can occupy 80,000 bytes before SQL overhead.
+    # Budget for both quotes and the semicolon. Each character costs at most
+    # four bytes in UTF-8, including SQL's doubled ASCII apostrophes.
+    budget = MAX_STATEMENT_BYTES - 1 - utf8_len(prefix + "''" + guard + ";")
+    if utf8_len(body_text) + body_text.count("'") > budget:
+        body_text = body_text[:max(0, budget // 4)]
+    return f"{prefix}{quote(body_text)}{guard};"
 
 
 def tag_alias_map(rows: Iterable[dict]) -> dict[str, str]:

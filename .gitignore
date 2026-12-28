@@ -10,6 +10,11 @@ node_modules/
 .wrangler.toml
 
 # local library state and generated content (NEVER commit private content)
+/raw/
+/canonical/
+/plan.json
+/backup/
+ingest_state-*.sqlite3
 ingest_state.sqlite3
 ingest_state.sqlite3-*
 *.sqlite3-wal

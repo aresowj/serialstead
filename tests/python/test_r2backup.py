@@ -35,6 +35,13 @@ INSERT INTO chapter_versions (id, chapter_id, version_num, content_hash, storage
 
 
 class KeyDiscoveryTests(TempWorkspace):
+    def test_d1_backup_includes_candidate_and_active_covers(self):
+        sql = D1_FIXTURE.replace("media/demo/cover.png", "works/demo/cover")
+        sql += "INSERT INTO work_covers (id,work_id,r2_key) VALUES (1,1,'candidate.png');"
+        keys = keys_from_parsed_export(parse_d1_export(sql))
+        self.assertIn("candidate.png", keys)
+        self.assertIn("works/demo/cover", keys)
+
     def test_keys_come_from_covers_chapters_and_inline_media(self):
         parsed = parse_d1_export(D1_FIXTURE)
         keys = keys_from_parsed_export(parsed)
@@ -219,8 +226,13 @@ class R2BackupTests(TempWorkspace):
         self.assertEqual(third.skipped, 1)
         self.assertEqual(third.objects, 2)
         self.assertEqual((out / "objects" / "covers" / "a.png").read_bytes(), b"aaaa")
+        # Reusing the path for another target must not relabel cached bytes.
+        from lib.util import CliError
+        for change in ({"bucket": "another-bucket"}, {"remote": False}):
+            with self.assertRaisesRegex(CliError, "different"):
+                backup_r2(**{**args, **change})
 
-    def test_missing_remote_object_is_reported_not_fatal(self):
+    def test_missing_remote_object_keeps_good_files_but_fails_verification(self):
         self._seed_bucket({"covers/present.png": b"ok"})
         out = self.tmp / "backup"
         result = backup_r2(
@@ -236,7 +248,12 @@ class R2BackupTests(TempWorkspace):
         self.assertEqual(len(result.failures), 1)
         self.assertEqual(result.failures[0]["key"], "covers/gone.png")
         report = verify_backup(out)
-        self.assertTrue(report["ok"])
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["missing"], ["covers/gone.png"])
+        restored = restore_r2(backup_dir=out, bucket="destination", remote=False,
+                              wrangler_bin=str(self.wrangler_cmd()[1]), progress=False)
+        self.assertEqual(restored.uploaded, 0)
+        self.assertEqual(restored.failures, result.failures)
 
     def test_unsafe_keys_cannot_escape_the_backup_directory(self):
         self._seed_bucket({"covers/x.png": b"x"})
@@ -495,6 +512,20 @@ class R2CliTests(TempWorkspace):
         # Verify via the CLI.
         verify = run_cli(["export", "--mode", "r2-verify", "--out-dir", str(out), "--quiet"])
         self.assertEqual(verify.returncode, 0, verify.stderr + verify.stdout)
+
+        # The manifest alone cannot detect a legacy key overwritten by a later version.
+        import hashlib
+        latest = hashlib.sha256(b"chapter body").hexdigest()
+        export_file.write_text(D1_FIXTURE + f"""
+          INSERT INTO chapter_versions (id,chapter_id,version_num,content_hash,storage_mode,r2_key)
+          VALUES (102,10,3,'{latest}','r2','chapters/demo/001-a.md');
+        """)
+        audit = run_cli(["export", "--mode", "r2-verify", "--out-dir", str(out),
+                         "--export-file", str(export_file), "--json"])
+        self.assertEqual(audit.returncode, 2, audit.stderr)
+        report = json.loads(audit.stdout)
+        self.assertEqual(report["shared_keys"], {"chapters/demo/001-a.md": [101, 102]})
+        self.assertEqual(report["mismatched_versions"], [101])
 
     def test_cli_r2_verify_fails_on_damage(self):
         self._seed_bucket({"a.png": b"a"})

@@ -1,6 +1,6 @@
 {
   "name": "serialstead",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "A private, versioned, raw-text archive for web-native serials — self-hosted on Cloudflare Workers + D1 + R2",

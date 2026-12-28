@@ -43,6 +43,7 @@ from .splitter import (
 )
 from .sqlgen import (
     BatchWriter,
+    chapter_spill_key,
     collection_sqls,
     fts_insert_sql,
     insert_version_sql,
@@ -693,36 +694,38 @@ def emit_bootstrap_sql(
             ), label=f"chapter {src.slug}/{chapter.slug}")
 
             body = chapter.text
-            size = utf8_len(body)
-            storage_mode = "inline"
-            r2_key = None
-            body_text: str | None = body
-
-            if size > inline_limit:
-                if r2_spillover and r2_enabled:
-                    storage_mode = "r2"
-                    r2_key = f"chapters/{src.slug}/{chapter.slug}.md"
-                    body_text = None
-                    tmp = ensure_dir(out_dir / "r2") / f"{src.slug}__{chapter.slug}.md"
-                    write_text_atomic(tmp, body)
-                    result.uploads.append((tmp, r2_key, sha256_text(body)))
-                    expected["r2_objects"] += 1
-                else:
+            digest = sha256_text(body)
+            word_count = count_words(body)
+            filename = chapter.rel_path or chapter.path.name
+            r2_key = chapter_spill_key(
+                work_slug=src.slug, chapter_slug=chapter.slug, content_hash=digest, body=body,
+                word_count=word_count, source_filename=filename, inline_limit=inline_limit, auto_version=False,
+            )
+            storage_mode = "r2" if r2_key else "inline"
+            if r2_key:
+                if not r2_spillover:
                     raise CliError(
-                        f"chapter {src.slug}/{chapter.slug} is {size} bytes (> {inline_limit})",
+                        f"chapter {src.slug}/{chapter.slug} ({utf8_len(body)} bytes) exceeds the "
+                        f"inline ({inline_limit} bytes) or SQL statement limit",
                         hint="Re-run with --r2-spillover (requires MEDIA_BUCKET) or split the chapter further.",
                     )
+                if not r2_enabled:
+                    raise CliError("R2 spillover requires a bucket", hint="Set --r2-bucket or configure MEDIA_BUCKET.")
+                tmp = ensure_dir(out_dir / "r2") / f"{digest}.md"
+                write_text_atomic(tmp, body)
+                result.uploads.append((tmp, r2_key, digest))
+                expected["r2_objects"] += 1
 
             writer.add(insert_version_sql(
                 work_slug=src.slug,
                 chapter_slug=chapter.slug,
                 version_num=1,
-                content_hash=sha256_text(body),
+                content_hash=digest,
                 storage_mode=storage_mode,
-                body_text=body_text,
+                body_text=None if r2_key else body,
                 r2_key=r2_key,
-                word_count=count_words(body),
-                source_filename=chapter.rel_path or chapter.path.name,
+                word_count=word_count,
+                source_filename=filename,
                 now=now,
                 preserve_existing=True,
             ), label=f"version {src.slug}/{chapter.slug}")
@@ -743,29 +746,11 @@ def emit_bootstrap_sql(
             expected["chapter_versions"] += 1
             expected["chapters_fts"] += 1
 
-            # Record in local state so a resumed run sees the same versions.
-            state.upsert_chapter(
-                work_slug=src.slug,
-                slug=chapter.slug,
-                title=chapter.title,
-                volume_num=chapter.volume_num,
-                chapter_number=chapter.number,
-                source_path=str(stage_dir_relative(chapter, sw)),
-                content_hash=sha256_text(body),
-                version_num=1,
-                word_count=count_words(body),
-                storage_mode=storage_mode,
-                r2_key=r2_key,
-            )
             done += 1
             if iterator:
                 iterator.update(done, extra=chapter.slug)
 
         writer.add(update_word_count_sql(src.slug), label=f"wordcount {src.slug}")
-        state.upsert_work(src.slug, src.title, src.kind, source_dir=str(sw.stage_path), cover_r2_key=cover_key)
-        state.set_work_word_count(src.slug, sum(count_words(c.text) for c in src.chapters))
-        state.set_work_meta_hash(src.slug, _meta_hash(src))
-
         for local, key in sw.media_paths:
             result.uploads.append((local, key, _file_sha(local)))
             expected["r2_objects"] += 1
@@ -778,10 +763,6 @@ def emit_bootstrap_sql(
 
     result.batches = writer.close()
     result.expected = expected
-    for i, path in enumerate(result.batches, start=1):
-        state.register_batch(run_id, i, path.name, path.stat().st_size)
-    for local, key, digest in result.uploads:
-        state.register_upload(run_id, key, digest, local.stat().st_size, str(local))
     return result
 
 
@@ -796,16 +777,12 @@ def _meta_hash(src: WorkSource) -> str:
         "status": src.status,
         "summary": src.summary,
         "tags": sorted(src.tags),
+        "tags_declared": bool(src.tags),
         "collections": sorted(src.collections),
         "cover": src.cover,
         "lang": src.lang,
     }
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
-
-
-def stage_dir_relative(chapter: ChapterFile, sw: StagedWork) -> str:
-    rel = chapter.rel_path or chapter.path.name
-    return f"{sw.source.slug}/{rel}"
 
 
 def _file_sha(path: Path) -> str:
@@ -1014,16 +991,24 @@ def upload_r2_assets(
     wrangler: Wrangler,
     uploads: list[tuple[Path, str, str]],
     *,
-    bucket: str,
+    bucket: str | None,
     state: IngestState,
     run_id: str,
     progress: bool = True,
 ) -> int:
+    if not bucket:
+        raise CliError("R2 uploads require a bucket", hint="Set --r2-bucket or configure MEDIA_BUCKET.")
     already = state.uploaded_keys(run_id)
     pending = [u for u in uploads if u[1] not in already]
     iterator = Progress(total=len(pending), label="Uploading to R2") if progress and pending else None
     count = 0
-    for i, (local, key, _digest) in enumerate(pending, start=1):
+    for i, (local, key, digest) in enumerate(pending, start=1):
+        try:
+            actual = _file_sha(local)
+        except OSError as exc:
+            raise CliError(f"Cannot read pending R2 upload {key}: {exc}") from exc
+        if actual != digest:
+            raise CliError(f"R2 upload {key} changed since SQL was generated: {local}")
         content_type = _guess_content_type(local)
         wrangler.r2_put(bucket, key, local, content_type=content_type)
         state.mark_upload(run_id, key, "uploaded")
@@ -1117,7 +1102,13 @@ def run_full_bootstrap(
     except (TypeError, json.JSONDecodeError):
         details = {}
     batch_paths = [out_dir / str(b["filename"]) for b in existing_batches]
-    if existing_batches and batch_paths and all(p.exists() for p in batch_paths):
+    if details.get("batches") and details["batches"] != [p.name for p in batch_paths]:
+        raise CliError("Bootstrap batch checkpoints are incomplete. Start a fresh bootstrap.")
+    if existing_batches:
+        if details.get("stage_dir", str(stage_dir)) != str(stage_dir):
+            raise CliError("Resume requires the original --stage-dir.")
+        for i, path in enumerate(batch_paths, start=1):
+            state.verify_batch(run_id, i, path)
         # Reuse the exact batch files this run emitted. `expected` may be absent
         # if an older CLI wiped the run details on failure; verification then
         # falls back to "at least" mode, and the checkpoint table still decides
@@ -1125,10 +1116,16 @@ def run_full_bootstrap(
         resumed = True
         emit = EmitResult(batches=batch_paths, expected=details.get("expected") or {})
         pending_uploads = state.pending_uploads(run_id)
+        uploaded = state.uploaded_keys(run_id)
+        if len(pending_uploads) + len(uploaded) < emit.expected.get("r2_objects", 0):
+            raise CliError("R2 upload checkpoints are incomplete. Start a fresh bootstrap.")
+        if uploaded and (not r2_bucket or details.get("r2_bucket", r2_bucket) != r2_bucket):
+            raise CliError("Resume requires the original R2 bucket", hint="Set --r2-bucket or start a fresh bootstrap.")
         for row in pending_uploads:
             src = Path(str(row["source_path"])) if row["source_path"] else None
-            if src and src.exists():
-                emit.uploads.append((src, str(row["key"]), str(row["sha256"])))
+            if not src or not src.is_file():
+                raise CliError(f"Missing pending R2 upload {row['key']}: {src}")
+            emit.uploads.append((src, str(row["key"]), str(row["sha256"])))
     else:
         # A bootstrap aimed at a database that already has aliases resolves
         # them like ingest does; a fresh one has none (the schema is applied
@@ -1152,13 +1149,23 @@ def run_full_bootstrap(
             generated_covers=generated_covers,
             tag_aliases=aliases,
         )
-        state.update_run_details(run_id, {"expected": emit.expected, "out_dir": str(out_dir),
-                                          "batches": [p.name for p in emit.batches]})
+        # A crash must not leave a resumable prefix of the SQL or upload list.
+        with state.tx():
+            for i, path in enumerate(emit.batches, start=1):
+                state.register_batch(run_id, i, path.name, path.stat().st_size, _file_sha(path))
+            for local, key, digest in emit.uploads:
+                state.register_upload(run_id, key, digest, local.stat().st_size, str(local))
+            state.update_run_details(run_id, {
+                "expected": emit.expected, "out_dir": str(out_dir), "stage_dir": str(stage_dir),
+                "r2_bucket": r2_bucket, "batches": [p.name for p in emit.batches],
+            })
 
     verify = {}
     if apply:
         if wrangler is None:
             raise CliError("apply requested without a wrangler runner")
+        if emit.uploads:
+            upload_r2_assets(wrangler, emit.uploads, bucket=r2_bucket, state=state, run_id=run_id, progress=progress)
         if schema_path:
             apply_schema(wrangler, schema_path, fts_tokenizer=fts_tokenizer)
         baseline_works = 0
@@ -1167,8 +1174,6 @@ def run_full_bootstrap(
             baseline_works = int(baseline_rows[0].get("n", 0)) if baseline_rows else 0
         except CliError:
             pass
-        if r2_bucket and emit.uploads:
-            upload_r2_assets(wrangler, emit.uploads, bucket=r2_bucket, state=state, run_id=run_id, progress=progress)
         apply_batches(wrangler, emit.batches, state=state, run_id=run_id, progress=progress)
         verify = verify_import(wrangler, emit.expected, allow_extra=baseline_works > 0 or resumed)
         if not verify.get("_ok", False):
@@ -1177,7 +1182,23 @@ def run_full_bootstrap(
                 "post-import verification failed: row counts do not match",
                 hint=json.dumps(verify, indent=2),
             )
-        state.finish_run(run_id, "complete", {"verify": verify, "expected": emit.expected})
+        # An emitted batch is only a plan. Mirror what is active after verification,
+        # including web edits left intact by bootstrap's ON CONFLICT guard.
+        from .ingest import sync_state_from_d1
+
+        sync_state_from_d1(wrangler, state)
+        with state.tx() as conn:
+            for sw in staged:
+                src = sw.source
+                state.set_work_meta_hash(src.slug, _meta_hash(src))
+                for chapter in src.chapters:
+                    conn.execute(
+                        "UPDATE chapters SET source_root=?, imported_hash=content_hash "
+                        "WHERE work_slug=? AND slug=? AND content_hash=? AND archived_at IS NULL "
+                        "AND source_path NOT LIKE 'web:%' AND (source_root IS NULL OR source_root=?)",
+                        (str(stage_dir), src.slug, chapter.slug, sha256_text(chapter.text), str(stage_dir)),
+                    )
+            state.finish_run(run_id, "complete", {"verify": verify, "expected": emit.expected})
     else:
         state.finish_run(run_id, "dry_run", {"expected": emit.expected})
 

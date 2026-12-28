@@ -33,6 +33,9 @@ jobs:
 
       - run: npm test
 
+      - name: Exercise CLI import and restore with local Wrangler
+        run: python3 tests/integration/library_cli.py
+
       - name: Verify public demo
         run: |
           node demo/build.mjs

@@ -48,11 +48,9 @@ def keys_from_parsed_export(parsed: ParsedExport) -> dict[str, str]:
         if cover:
             keys[str(cover)] = f"cover for {work.get('slug')}"
 
-    active_ids = {
-        str(ch.get("active_version_id"))
-        for ch in parsed.chapters
-        if ch.get("active_version_id") is not None
-    }
+    for candidate in parsed.covers:
+        if key := candidate.get("r2_key"):
+            keys.setdefault(str(key), f"cover candidate for work {candidate.get('work_id')}")
     for version in parsed.versions:
         if str(version.get("storage_mode")) != "r2":
             continue
@@ -80,11 +78,6 @@ def keys_from_parsed_export(parsed: ParsedExport) -> dict[str, str]:
             if key and ".." not in key.split("/"):
                 keys.setdefault(key, "inline media")
 
-    # Covers discovered by bootstrap live under this prefix even if the row is null.
-    for work in parsed.works.values():
-        slug = work.get("slug")
-        if slug:
-            keys.pop(f"works/{slug}/cover", None)
     return keys
 
 
@@ -308,6 +301,7 @@ def backup_r2(
     bucket: str,
     remote: bool,
     wrangler_bin: str,
+    config: Path | None = None,
     runner: Callable | None = None,
     mode: str = "keys",
     keys: dict[str, str] | None = None,
@@ -340,7 +334,11 @@ def backup_r2(
     manifest_path = out_dir / MANIFEST_NAME
 
     previous = _load_manifest(manifest_path)
-    previous_files = {entry["key"]: entry for entry in previous.get("objects", [])}
+    scope = "remote" if remote else str(config.resolve().parent if config else Path.cwd())
+    if previous and (previous.get("bucket") != bucket or previous.get("scope", scope) != scope):
+        raise CliError("Backup directory belongs to a different R2 target.", hint="Use a fresh --out-dir.")
+    # Older manifests did not record whether the source was local or remote.
+    previous_files = {entry["key"]: entry for entry in previous.get("objects", [])} if "scope" in previous else {}
 
     entries: list[dict] = []
     targets: list[tuple[str, str]] = []
@@ -383,7 +381,8 @@ def backup_r2(
         if not targets:
             result.warnings.append("no referenced R2 keys found")
 
-    wrangler = Wrangler(bin=wrangler_bin, db="", cwd=Path.cwd(), remote=remote, runner=runner or default_runner)
+    wrangler = Wrangler(bin=wrangler_bin, db="", cwd=Path.cwd(), remote=remote,
+                        runner=runner or default_runner, extra_args=("--config", str(config)) if config else ())
     iterator = Progress(total=len(targets), label="Downloading R2") if progress and targets else None
 
     for i, (key, reason) in enumerate(targets, start=1):
@@ -433,6 +432,7 @@ def backup_r2(
 
     manifest = {
         "kind": "r2-backup",
+        "scope": scope,
         "version": 1,
         "bucket": bucket,
         "mode": mode,
@@ -493,6 +493,7 @@ def restore_r2(
     bucket: str,
     remote: bool,
     wrangler_bin: str,
+    config: Path | None = None,
     runner: Callable | None = None,
     verify: bool = True,
     dry_run: bool = False,
@@ -507,8 +508,12 @@ def restore_r2(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     entries = manifest.get("objects") or []
     result = R2RestoreResult()
+    if manifest.get("failures"):
+        result.failures.extend(manifest["failures"])
+        return result
 
-    wrangler = Wrangler(bin=wrangler_bin, db="", cwd=Path.cwd(), remote=remote, runner=runner or default_runner)
+    wrangler = Wrangler(bin=wrangler_bin, db="", cwd=Path.cwd(), remote=remote,
+                        runner=runner or default_runner, extra_args=("--config", str(config)) if config else ())
     iterator = Progress(total=len(entries), label="Restoring R2") if progress and entries else None
 
     for i, entry in enumerate(entries, start=1):
@@ -520,7 +525,7 @@ def restore_r2(
                 iterator.update(i, extra="missing")
             continue
         expected = entry.get("sha256")
-        if verify and expected and sha256_file(local) != expected:
+        if verify and sha256_file(local) != expected:
             result.failures.append({"key": key, "error": "sha256 mismatch; refusing to upload"})
             if iterator:
                 iterator.update(i, extra="bad hash")
@@ -545,14 +550,15 @@ def restore_r2(
 
 
 # ---- Verification -------------------------------------------------------------
-def verify_backup(backup_dir: Path) -> dict:
+def verify_backup(backup_dir: Path, parsed: ParsedExport | None = None) -> dict:
     """Re-hash every object in a backup directory and compare to the manifest."""
     manifest_path = backup_dir / MANIFEST_NAME
     if not manifest_path.exists():
         raise CliError(f"{manifest_path} not found")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    missing: list[str] = []
+    missing = [str(failure["key"]) for failure in manifest.get("failures", [])]
     corrupt: list[str] = []
+    digests: dict[str, str] = {}
     ok = 0
     total_bytes = 0
     for entry in manifest.get("objects") or []:
@@ -560,17 +566,33 @@ def verify_backup(backup_dir: Path) -> dict:
         if not local.exists():
             missing.append(str(entry.get("key")))
             continue
-        if sha256_file(local) != entry.get("sha256"):
+        digest = sha256_file(local)
+        digests[str(entry["key"])] = digest
+        if digest != entry.get("sha256"):
             corrupt.append(str(entry.get("key")))
             continue
         ok += 1
         total_bytes += local.stat().st_size
+    references: dict[str, list[int]] = {}
+    mismatches = []
+    if parsed is not None:
+        missing.extend(sorted(keys_from_parsed_export(parsed).keys() - digests.keys() - set(missing)))
+        for version in parsed.versions:
+            if version.get("storage_mode") != "r2":
+                continue
+            key = version.get("r2_key")
+            if key:
+                references.setdefault(key, []).append(version["id"])
+            if not key or digests.get(key) != version.get("content_hash"):
+                mismatches.append(version["id"])
     return {
         "objects": ok,
         "bytes": total_bytes,
         "missing": missing,
         "corrupt": corrupt,
-        "ok": not missing and not corrupt,
+        "shared_keys": {k: ids for k, ids in references.items() if len(ids) > 1},
+        "mismatched_versions": mismatches,
+        "ok": not missing and not corrupt and not mismatches,
     }
 
 

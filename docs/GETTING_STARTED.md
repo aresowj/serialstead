@@ -1,7 +1,7 @@
 # Getting started
 
 Serialstead is a private archive for web-native serials: a Cloudflare Worker
-serving a local-first PWA, backed by D1 (and optional R2), with a local CLI that
+serving a local-first PWA, backed by D1 and R2, with a local CLI that
 ingests plain-text sources and Cloudflare Access gating every request.
 
 This guide takes a fresh clone to a deployed, Access-gated instance.
@@ -42,10 +42,10 @@ run:
 npx wrangler d1 migrations apply library --remote --config wrangler.deploy.jsonc
 ```
 
-## 3. Optional R2 bucket
+## 3. Private R2 bucket
 
-R2 is optional but recommended for covers, inline media, and oversized chapter
-bodies. Create a private bucket (any lowercase name, 3–63 characters) and
+The deploy workflow requires an R2 binding even if your text fits in D1.
+R2 stores covers, inline media, and oversized chapter bodies. Create a private bucket (any lowercase name, 3–63 characters) and
 record its name as `R2_BUCKET_NAME`:
 
 ```bash
@@ -170,3 +170,46 @@ requests. Open `https://<DEPLOY_HOSTNAME>` after it finishes.
 To import content, see the CLI and `bootstrap` walkthrough in the
 [README](../README.md). The iOS runbook is in [docs/IOS_SETUP.md](IOS_SETUP.md)
 and the sync design in [docs/SYNC.md](SYNC.md).
+
+## 9. Backup and recovery
+
+Set the repository secret `BACKUP_PASSPHRASE` and keep a separate secure copy.
+Losing the passphrase makes encrypted backups unreadable. The daily **backup**
+workflow uses the deployment settings above. For whole-bucket backups, also
+set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` with bucket
+read access. Without listing credentials the combined job falls back to keys
+discovered in the D1 dump. This may omit unreferenced files and media linked
+only inside R2 bodies. R2-only runs need listing credentials.
+
+Run **backup** manually in **both** mode before importing a real library.
+Schedule it during a quiet period. Search is temporarily unavailable while the
+helper exports D1. If rebuilding search was interrupted, run the generated
+`rebuild-fts.sql` against the affected database with the original config.
+An export reporting partial results (exit code 2) needs investigation.
+
+Download the encrypted artifact before the 30-day retention period ends.
+Extract the artifact ZIP in a private directory outside Git and compare the
+encrypted file's SHA-256 with the workflow log. In Bash, replace the filename
+with your download and enter the saved passphrase at the prompt.
+
+```bash
+umask 077
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 210000 \
+  -in backup-TIMESTAMP.tar.gz.enc -out backup.tar.gz
+tar -xzf backup.tar.gz
+```
+
+From the timestamped directory, audit the R2 files against both the manifest
+and the D1 version hashes. Set `REPO` to your checkout's absolute path.
+
+```bash
+python3 "$REPO/scripts/library_cli.py" export --mode r2-verify \
+  --out-dir r2 --export-file d1-export.sql --json
+```
+
+This read-only check reports shared keys and mismatched version IDs. Earlier
+imports could overwrite a shared object's bytes. Recover missing revisions
+from older backups or original files. Keep the original dump and follow the
+included `RESTORE.md` to test recovery with an empty database, a separate
+bucket and a dedicated Wrangler config. Verify history and reading state
+before switching your instance to the restored storage.

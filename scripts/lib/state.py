@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
-from .util import STATE_FILENAME, utcnow
+from .util import CliError, STATE_FILENAME, sha256_file, utcnow
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS chapters (
   volume_num INTEGER NOT NULL DEFAULT 1,
   chapter_number INTEGER NOT NULL DEFAULT 1,
   source_path TEXT NOT NULL,
+  source_root TEXT,
+  imported_hash TEXT,
   content_hash TEXT NOT NULL,
   version_num INTEGER NOT NULL DEFAULT 1,
   word_count INTEGER NOT NULL DEFAULT 0,
@@ -87,6 +89,7 @@ CREATE TABLE IF NOT EXISTS bootstrap_batches (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   batch_index INTEGER NOT NULL,
   filename TEXT NOT NULL,
+  sha256 TEXT,
   size_bytes INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'pending',
   applied_at TEXT,
@@ -135,6 +138,8 @@ class StateChapter:
     r2_key: str | None
     updated_at: str
     archived_at: str | None
+    source_root: str | None
+    imported_hash: str | None
 
 
 class IngestState:
@@ -147,7 +152,10 @@ class IngestState:
         self.conn.commit()
         self._ensure_column("works", "meta_hash", "TEXT")
         self._ensure_column("works", "cover_r2_key", "TEXT")
-        self._set_meta("schema_version", "4")
+        self._ensure_column("chapters", "source_root", "TEXT")
+        self._ensure_column("chapters", "imported_hash", "TEXT")
+        self._ensure_column("bootstrap_batches", "sha256", "TEXT")
+        self._set_meta("schema_version", "5")
 
     # ---- plumbing ---------------------------------------------------------
     def close(self) -> None:
@@ -164,6 +172,11 @@ class IngestState:
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
+        # Registration helpers may participate in a larger atomic checkpoint.
+        if self.conn.in_transaction:
+            yield self.conn
+            return
+        self.conn.execute("BEGIN")
         try:
             yield self.conn
             self.conn.commit()
@@ -184,6 +197,16 @@ class IngestState:
     def get_meta(self, key: str, default: str | None = None) -> str | None:
         row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default
+
+    def bind_target(self, target: str) -> None:
+        """A single checkpoint database must never drive two deployments."""
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('target', ?)", (target,))
+            if self.get_meta("target") != target:
+                raise CliError(
+                    "This state directory belongs to a different database or bucket.",
+                    hint="Check the config and use a separate --state-dir for each target.",
+                )
 
     # ---- runs / checkpoints ----------------------------------------------
     def begin_run(self, run_id: str, command: str, *, source_dir: str | None = None, out_dir: str | None = None, details: dict | None = None) -> None:
@@ -217,13 +240,26 @@ class IngestState:
                 (status, utcnow(), json.dumps(details, ensure_ascii=False) if details else None, run_id),
             )
 
-    def register_batch(self, run_id: str, index: int, filename: str, size_bytes: int) -> None:
+    def register_batch(self, run_id: str, index: int, filename: str, size_bytes: int,
+                       sha256: str | None = None) -> None:
         with self.tx() as c:
             c.execute(
-                "INSERT INTO bootstrap_batches (run_id, batch_index, filename, size_bytes, status) "
-                "VALUES (?, ?, ?, ?, 'pending') "
-                "ON CONFLICT(run_id, batch_index) DO UPDATE SET filename = excluded.filename, size_bytes = excluded.size_bytes",
-                (run_id, index, filename, size_bytes),
+                "INSERT INTO bootstrap_batches (run_id, batch_index, filename, size_bytes, sha256, status) "
+                "VALUES (?, ?, ?, ?, ?, 'pending') "
+                "ON CONFLICT(run_id, batch_index) DO UPDATE SET filename = excluded.filename, "
+                "size_bytes = excluded.size_bytes, sha256 = excluded.sha256",
+                (run_id, index, filename, size_bytes, sha256),
+            )
+
+    def verify_batch(self, run_id: str, index: int, path: Path) -> None:
+        row = self.conn.execute(
+            "SELECT filename, sha256 FROM bootstrap_batches WHERE run_id = ? AND batch_index = ?",
+            (run_id, index),
+        ).fetchone()
+        if not row or row["filename"] != path.name or not path.is_file() or row["sha256"] != sha256_file(path):
+            raise CliError(
+                f"SQL batch {path.name} is missing, changed or has no recorded digest.",
+                hint="Check --out-dir or start a fresh import without --resume.",
             )
 
     def mark_batch(self, run_id: str, index: int, status: str, error: str | None = None) -> None:
@@ -333,6 +369,12 @@ class IngestState:
         ).fetchall()
         return [_row_to_chapter(r) for r in rows]
 
+    def prunable_chapters(self, work_slug: str, source_dir: Path) -> list[StateChapter]:
+        # Discovering a chapter through D1 does not make a folder its owner.
+        root = str(source_dir.resolve())
+        return [ch for ch in self.chapters_for_work(work_slug)
+                if ch.source_root == root and ch.imported_hash == ch.content_hash]
+
     def all_chapters(self) -> list[StateChapter]:
         rows = self.conn.execute("SELECT * FROM chapters WHERE archived_at IS NULL").fetchall()
         return [_row_to_chapter(r) for r in rows]
@@ -351,6 +393,7 @@ class IngestState:
         word_count: int,
         storage_mode: str = "inline",
         r2_key: str | None = None,
+        source_root: Path | None = None,
     ) -> int:
         with self.tx() as c:
             c.execute(
@@ -369,6 +412,9 @@ class IngestState:
                 "SELECT id FROM chapters WHERE work_slug = ? AND slug = ?", (work_slug, slug)
             ).fetchone()
             chapter_id = int(row["id"])
+            if source_root is not None:
+                c.execute("UPDATE chapters SET source_root = ?, imported_hash = ? WHERE id = ?",
+                          (str(source_root.resolve()), content_hash, chapter_id))
             c.execute(
                 "INSERT OR IGNORE INTO versions (chapter_id, version_num, content_hash, word_count, storage_mode, r2_key, source_filename, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -381,6 +427,8 @@ class IngestState:
         *,
         work_slug: str,
         work_title: str,
+        cover_r2_key: str | None,
+        work_word_count: int,
         kind: str,
         slug: str,
         title: str,
@@ -393,14 +441,10 @@ class IngestState:
         storage_mode: str,
         r2_key: str | None,
     ) -> None:
-        """Adopt D1's state when the local state file is empty or behind.
-
-        Never downgrades a locally-newer version (e.g. SQL emitted but not applied).
-        """
+        """Mirror D1 without changing ownership or the last local import hash."""
         existing = self.get_chapter(work_slug, slug)
-        self.upsert_work(work_slug, work_title, kind)
-        if existing and existing.version_num > version_num:
-            return
+        self.upsert_work(work_slug, work_title, kind, cover_r2_key=cover_r2_key)
+        self.set_work_word_count(work_slug, work_word_count)
         self.upsert_chapter(
             work_slug=work_slug,
             slug=slug,
@@ -492,6 +536,8 @@ def _row_to_chapter(row: sqlite3.Row) -> StateChapter:
         r2_key=row["r2_key"],
         updated_at=row["updated_at"],
         archived_at=row["archived_at"],
+        source_root=row["source_root"],
+        imported_hash=row["imported_hash"],
     )
 
 

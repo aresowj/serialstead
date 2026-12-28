@@ -189,7 +189,7 @@ class IngestTests(TempWorkspace):
         self.ingest()
         import shutil
         shutil.rmtree(self.stage / "novel-a")
-        proc = self.ingest("--prune")
+        proc = self.ingest("--prune", "--allow-empty-prune")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.count("SELECT COUNT(*) FROM chapters WHERE archived_at IS NULL"), 0)
         self.assertEqual(self.count("SELECT COUNT(*) FROM chapters_fts"), 0)
