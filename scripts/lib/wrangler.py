@@ -58,9 +58,12 @@ def _load_jsonc(path: Path) -> dict | None:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return None
-    # Naive but adequate for wrangler configs.
-    stripped = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
-    stripped = re.sub(r'(?m)^\s*//.*$', '', stripped)
+    # Preserve quoted URLs and literal comment markers inside string values.
+    string = r'"(?:\\.|[^"\\])*"'
+    stripped = re.sub(string + r'|//[^\n]*|/\*.*?\*/',
+                      lambda m: m[0] if m[0].startswith('"') else " ", text, flags=re.S)
+    stripped = re.sub(string + r'|,(?=\s*[\]}])',
+                      lambda m: m[0] if m[0] != "," else "", stripped)
     try:
         data = json.loads(stripped)
     except json.JSONDecodeError:
@@ -87,9 +90,35 @@ def _rendered_config_matches(path: Path, environ: dict) -> bool:
     return True
 
 
+def _read_bindings(config: Path) -> dict:
+    if config.suffix == ".toml":
+        import tomllib
+        try:
+            data = tomllib.loads(config.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise CliError(f"Cannot read Wrangler config {config}: {exc}") from exc
+    else:
+        data = _load_jsonc(config)
+    if data is None:
+        raise CliError(f"Cannot read Wrangler config {config}")
+    return data
+
+
+def configured_bucket(data: dict, bucket: str | None, binding: str = "MEDIA_BUCKET") -> str | None:
+    bound = next((b.get("bucket_name") for b in data.get("r2_buckets", [])
+                  if b.get("binding") == binding), None)
+    if bound and bound != _BUCKET_PLACEHOLDER:
+        if bucket and bucket != bound:
+            raise CliError("The supplied R2 bucket differs from MEDIA_BUCKET in the selected config.")
+        bucket = bound
+    return bucket
+
+
 def resolve_r2_bucket(
     binding: str = "MEDIA_BUCKET",
     *,
+    config: Path | None = None,
+    bucket: str | None = None,
     root: Path | None = None,
     environ: dict | None = None,
 ) -> str | None:
@@ -101,31 +130,18 @@ def resolve_r2_bucket(
     """
     environ = os.environ if environ is None else environ
     from_env = (environ.get("R2_BUCKET_NAME") or "").strip()
-    if from_env and from_env != _BUCKET_PLACEHOLDER:
-        return from_env
+    if not bucket and from_env != _BUCKET_PLACEHOLDER:
+        bucket = from_env or None
+    if config:
+        return configured_bucket(_read_bindings(config), bucket, binding)
+    if bucket:
+        return bucket
     root = root or Path(__file__).resolve().parent.parent.parent
     for name in ("wrangler.deploy.jsonc", "wrangler.jsonc", "wrangler.json", "wrangler.toml"):
         path = root / name
         if not path.exists():
             continue
-        if name.endswith(".toml"):
-            try:
-                text = path.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            for block in re.split(r"\n\s*\[\[r2_buckets\]\]", text)[1:]:
-                b = re.search(r'binding\s*=\s*"([^"]+)"', block)
-                n = re.search(r'bucket_name\s*=\s*"([^"]+)"', block)
-                if b and n and b.group(1) == binding:
-                    return None if n.group(1) == _BUCKET_PLACEHOLDER else n.group(1)
-            return None
-        data = _load_jsonc(path)
-        if data is None:
-            continue
-        for entry in data.get("r2_buckets") or []:
-            if entry.get("binding") == binding:
-                value = entry.get("bucket_name")
-                return None if value == _BUCKET_PLACEHOLDER else value
+        return configured_bucket(_read_bindings(path), None, binding)
     return None
 
 
@@ -153,7 +169,7 @@ def ensure_wrangler_config(
 
     existing = (environ.get("WRANGLER_CONFIG") or "").strip()
     if existing:
-        return Path(existing)
+        return Path(existing).expanduser().resolve()
 
     # Local D1/R2 emulation does not care about the ids, so leave it alone.
     if not remote:
@@ -206,7 +222,7 @@ def ensure_wrangler_config(
                 ),
             ) from exc
 
-    if rendered.exists():
+    if rendered.exists() and not (environ.get("DEPLOY_ENV") or environ.get("DEPLOY_VARS_FILE")):
         return rendered
 
     if DATABASE_PLACEHOLDER in text:
@@ -220,6 +236,19 @@ def ensure_wrangler_config(
             ),
         )
     return None
+
+
+def import_bindings(config: Path, db: str, *, remote: bool, bucket: str | None) -> tuple[str, str | None]:
+    """Resolve identity and media from the same configuration passed to Wrangler."""
+    data = _read_bindings(config)
+    matches = [d for d in data.get("d1_databases", [])
+               if db in (d.get("database_name"), d.get("binding"))]
+    if len(matches) != 1:
+        raise CliError(f"Expected one D1 binding for {db} in {config}")
+    database_id = matches[0].get("database_id")
+    if remote and (not database_id or database_id == "00000000-0000-0000-0000-000000000000"):
+        raise CliError("Remote imports require a real database_id in the selected config.")
+    return database_id or matches[0]["database_name"], configured_bucket(data, bucket)
 
 
 def find_wrangler(explicit: str | None = None) -> str:
@@ -252,6 +281,7 @@ class Wrangler:
     runner: Runner = default_runner
     verbose: bool = False
     extra_args: tuple[str, ...] = ()
+    bucket: str | None = None
 
     def _base(self, *args: str) -> list[str]:
         cmd = [self.bin, "d1", *args, self.db, "--yes"]
@@ -305,6 +335,7 @@ class Wrangler:
         cmd.append("--remote" if self.remote else "--local")
         if content_type:
             cmd.extend(["--content-type", content_type])
+        cmd.extend(self.extra_args)
         if self.verbose:
             print("+", " ".join(cmd), file=sys.stderr)
         code, out, err = self.runner(cmd, self.cwd)
@@ -317,6 +348,7 @@ class Wrangler:
     def r2_get(self, bucket: str, key: str, dest: Path) -> None:
         cmd = [self.bin, "r2", "object", "get", f"{bucket}/{key}", "--file", str(dest)]
         cmd.append("--remote" if self.remote else "--local")
+        cmd.extend(self.extra_args)
         if self.verbose:
             print("+", " ".join(cmd), file=sys.stderr)
         code, out, err = self.runner(cmd, self.cwd)
@@ -329,6 +361,7 @@ class Wrangler:
     def r2_delete(self, bucket: str, key: str) -> None:
         cmd = [self.bin, "r2", "object", "delete", f"{bucket}/{key}", "--force"]
         cmd.append("--remote" if self.remote else "--local")
+        cmd.extend(self.extra_args)
         if self.verbose:
             print("+", " ".join(cmd), file=sys.stderr)
         code, out, err = self.runner(cmd, self.cwd)

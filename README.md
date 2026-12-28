@@ -4,7 +4,7 @@ A private archive for web-native serials.
 
 Serialstead is a self-hosted, versioned, raw-text archive for serialized web
 fiction, articles, and notes. It runs on **Cloudflare Workers + D1**, with
-optional **R2** for covers, media, and oversized chapters, and sits behind
+**R2** for covers, media, and oversized chapters, and sits behind
 **Cloudflare Access**. Content enters through a local Python CLI in a
 human-editable canonical tree, and every change is preserved as an immutable
 snapshot.
@@ -22,8 +22,8 @@ Access-gated instance.
   (grouped into volumes); articles and notes are single-chapter works.
 - **Immutable version history.** Each content change appends a new
   `chapter_versions` row with a SHA-256 content hash; `chapters` points at the
-  active version. The CLI, a browser edit, a chapter split, and rollback all
-  create versions — nothing rewrites an existing snapshot.
+  active version. Imports and browser edits can append snapshots.
+  Rollback selects an existing version without rewriting it.
 - **Raw-text canonical tree.** Works live as plain text/Markdown folders with
   metadata on disk, so your archive stays diffable, portable, and editable
   outside the app.
@@ -95,7 +95,8 @@ disabled, the only route is your custom Access-gated hostname, content responses
 send `noindex` headers and avoid shared caching, and R2 buckets are never
 publicly exposed.
 
-Cloudflare Access is the exposure boundary. The Worker verifies the Access JWT
+Everyone admitted to one instance shares its library, bookmarks and reading
+progress. Cloudflare Access is the exposure boundary. The Worker verifies the Access JWT
 (signature against your team JWKS, issuer, audience, and timestamps) and fails
 closed when Access configuration is missing. An optional CLI token guards
 write paths for scripts. Setup steps and troubleshooting live in
@@ -104,7 +105,7 @@ write paths for scripts. Setup steps and troubleshooting live in
 ## Quick start
 
 Prerequisites: Node.js 24, Python 3.12 (standard library only), and a
-Cloudflare account with Workers, D1, Access, and optionally R2.
+Cloudflare account with Workers, D1, Access, and R2 for deployment.
 
 ```bash
 npm ci
@@ -123,6 +124,9 @@ follow-cron, backups, and deployment — is in
 
 All CLI commands accept `--json` for machine-readable output and
 `--state-dir DIR` (default: repository root, file `ingest_state.sqlite3`).
+Keep private files outside your checkout when possible. Git ignores the
+example paths below at the repository root. This does not untrack files
+already committed.
 
 ```bash
 # Scan a folder, write a plan, stage a preview, apply to D1
@@ -130,8 +134,11 @@ python3 scripts/library_cli.py bootstrap --raw-dir ./raw --stage-dir ./canonical
 python3 scripts/library_cli.py bootstrap --raw-dir ./raw --stage-dir ./canonical --plan plan.json --stage
 python3 scripts/library_cli.py bootstrap --raw-dir ./raw --stage-dir ./canonical --plan plan.json --apply --db library --remote
 
-# Incremental ingest and rollback
-python3 scripts/library_cli.py ingest --source ./canonical --out-dir ./out --db library --remote
+# Review a delta against D1 before applying it. Check the printed target.
+python3 scripts/library_cli.py ingest --source ./canonical --out-dir ./out --db library --remote --r2-spillover --dry-run
+python3 scripts/library_cli.py ingest --source ./canonical --out-dir ./out --db library --remote --r2-spillover
+
+# Preview rollback SQL. Supply --body-file with the selected text to rebuild search.
 python3 scripts/library_cli.py rollback --work my-novel --chapter 003-the-gate --version 1 --out-dir ./out
 
 # Backup / restore (add Access credentials, e.g. --access-jwt, as needed)
@@ -141,6 +148,22 @@ python3 scripts/library_cli.py export --mode api --base-url https://lib.example.
 npm test          # worker (Miniflare) + Python tests
 npm run check:ui  # verify public/ matches UI sources
 ```
+
+### Import safety in 1.0.1
+
+- Use a distinct `--state-dir` per database, bucket and local/remote environment.
+  Use the same `--config` and state directory for each run against that target.
+  Restart pre-upgrade interrupted bootstraps without `--resume` if their
+  checkpoints lack file hashes. Review the target and plan first.
+- Use `--r2-spillover` on bootstrap and ingest for oversized chapters. New
+  versions use content-addressed keys. To audit older versions against a
+  backup, see [backup and recovery](docs/GETTING_STARTED.md#9-backup-and-recovery).
+- Preview `--prune` with `--dry-run`. Pruning only archives chapters last
+  imported from that folder whose content still matches the import. Old
+  state without ownership information is excluded. Empty scans require
+  `--allow-empty-prune` as well as `--prune`.
+- If both the source and the browser changed a chapter, importing the changed
+  file appends a revision. Review changes before applying them.
 
 ## Responsible use
 

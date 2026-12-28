@@ -62,17 +62,14 @@ def plan_rollback(
     if storage_mode == "inline" and body_text is not None:
         writer.add(fts_insert_sql(work_slug, chapter_slug, title, body_text), label="fts rebuild")
     writer.add(update_word_count_sql(work_slug), label=f"wordcount {work_slug}")
-    writer.close()
+    files = writer.close()
     path = out_dir / "rollback.sql"
-    if not path.exists():
-        files = sorted(out_dir.glob("rollback_*.sql"))
-        if files:
-            write_text_atomic(path, files[-1].read_text(encoding="utf-8"))
+    write_text_atomic(path, "\n".join(p.read_text(encoding="utf-8") for p in files))
     return RollbackResult(
         work_slug=work_slug,
         chapter_slug=chapter_slug,
         version_num=version_num,
-        sql_path=path if path.exists() else (sorted(out_dir.glob("rollback_*.sql")) or [None])[-1],
+        sql_path=path,
         content_hash=str(record["content_hash"]) if record else None,
         word_count=int(record["word_count"]) if record else 0,
         storage_mode=storage_mode,
@@ -80,11 +77,9 @@ def plan_rollback(
 
 
 def apply_rollback(wrangler: Wrangler, result: RollbackResult, *, state: IngestState, run_id: str) -> None:
-    files = sorted(result.sql_path.parent.glob("rollback_*.sql")) if result.sql_path else []
-    if not files:
+    if not result.sql_path:
         raise CliError("no rollback SQL was generated")
-    for path in files:
-        wrangler.execute_file(path)
+    wrangler.execute_file(result.sql_path)
     target = next(
         (v for v in state.versions_for(result.work_slug, result.chapter_slug)
          if int(v["version_num"]) == int(result.version_num)),

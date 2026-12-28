@@ -15,10 +15,11 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .layout import WorkSource, scan_work_dir, split_frontmatter, write_work_meta, slugify
+from .layout import CHAPTER_SUFFIXES, WorkSource, scan_work_dir, split_frontmatter, write_work_meta, slugify
 from .sqlgen import (
     BatchWriter,
     activate_latest_version_sql,
+    chapter_spill_key,
     collection_sqls,
     fts_delete_sql,
     fts_insert_sql,
@@ -44,7 +45,6 @@ from .util import (
     count_words,
     ensure_dir,
     fts_excerpt,
-    human_bytes,
     new_run_id,
     sha256_file,
     sha256_text,
@@ -102,6 +102,7 @@ class WorkChange:
     unchanged: int = 0
     word_count_total: int = 0
     meta_hash: str = ""
+    cover_key: str | None = None
     cover_path: Path | None = None
     media_uploads: list[Path] = field(default_factory=list)
 
@@ -233,6 +234,7 @@ def plan_ingest(
     state: IngestState,
     *,
     prune: bool = False,
+    allow_empty_prune: bool = False,
     split_pattern: str | None = None,
     split_literal: str | None = None,
     r2_spillover: bool = False,
@@ -240,7 +242,7 @@ def plan_ingest(
     progress: bool = True,
     clean: bool = True,
 ) -> IngestPlan:
-    if not source_dir.exists():
+    if not source_dir.is_dir():
         raise CliError(f"source directory not found: {source_dir}")
     if split_pattern and split_literal:
         raise CliError("--split-pattern and --split-literal are mutually exclusive")
@@ -267,11 +269,14 @@ def plan_ingest(
     work_dirs = sorted(
         p for p in source_dir.iterdir()
         if p.is_dir() and not p.name.startswith((".", "_")) and any(
-            f.suffix.lower() in (".md", ".markdown", ".txt") for f in p.iterdir() if f.is_file()
+            f.suffix.lower() in CHAPTER_SUFFIXES and f.is_file()
+            for f in p.rglob("*") if not any(part.startswith(".") for part in f.relative_to(p).parts)
         )
     )
     # Support a flat layout (text files directly in source_dir) as one work.
-    flat = [f for f in source_dir.iterdir() if f.is_file() and f.suffix.lower() in (".md", ".markdown", ".txt")]
+    flat = [f for f in source_dir.iterdir() if f.is_file() and f.suffix.lower() in CHAPTER_SUFFIXES]
+    if flat and work_dirs and prune:
+        raise CliError("Cannot prune a mixed tree of loose chapters and work folders.")
     if flat and not work_dirs:
         work_dirs = [source_dir]
 
@@ -279,6 +284,7 @@ def plan_ingest(
         plan.skipped_dirs.append(skipped)
 
     iterator = Progress(total=len(work_dirs), label="Scanning") if progress and work_dirs else None
+    seen: set[str] = set()
     for i, work_dir in enumerate(work_dirs, start=1):
         work_change = _plan_work(
             work_dir,
@@ -292,6 +298,9 @@ def plan_ingest(
             clean=clean,
         )
         if work_change:
+            if work_change.slug in seen:
+                raise CliError(f"Duplicate work slug in source: {work_change.slug}")
+            seen.add(work_change.slug)
             plan.work_changes.append(work_change)
         if iterator:
             iterator.update(i, extra=work_dir.name)
@@ -300,12 +309,13 @@ def plan_ingest(
 
     # Prune chapters belonging to work directories that vanished entirely.
     if prune:
-        seen = {w.slug for w in plan.work_changes}
+        if not plan.files_scanned and not allow_empty_prune:
+            raise CliError("Refusing to prune an empty source.", hint="Check --source or pass --allow-empty-prune.")
         for work_row in state.all_works():
             slug_value = str(work_row["slug"])
             if slug_value in seen:
                 continue
-            existing_chapters = state.chapters_for_work(slug_value)
+            existing_chapters = state.prunable_chapters(slug_value, source_dir)
             if not existing_chapters:
                 continue
             gone = WorkChange(
@@ -344,26 +354,6 @@ def _plan_work(
     except ValueError as exc:
         raise CliError(str(exc)) from exc
     if not source.chapters:
-        if prune and state.chapters_for_work(source.slug):
-            plan.warnings.append(f"{source.slug}: no chapter files remain; pruning all chapters")
-            empty = WorkChange(
-                slug=source.slug,
-                title=source.title,
-                kind=source.kind,
-                status=source.status,
-                author=source.author,
-                summary=source.summary,
-                tags=source.tags,
-                collections=source.collections,
-                cover=source.cover,
-                lang=source.lang,
-                tags_declared=source.tags_declared,
-                metadata_changed=True,
-            )
-            for existing in state.chapters_for_work(source.slug):
-                empty.chapters.append(_pruned_change(existing))
-                empty.pruned += 1
-            return empty
         plan.warnings.append(f"{work_dir.name}: no chapter files; skipped")
         return None
 
@@ -430,6 +420,8 @@ def _plan_work(
         try:
             decoded, text = read_text_file(chapter.path)
         except OSError as exc:
+            if prune:
+                raise CliError(f"Cannot prune with unreadable chapter {rel}: {exc}") from exc
             plan.warnings.append(f"{rel}: unreadable ({exc})")
             continue
         plan.files_scanned += 1
@@ -468,6 +460,7 @@ def _plan_work(
                     work_change.chapters.append(
                         _chapter_change(
                             state,
+                            source_root=plan.source_dir,
                             work_slug=source.slug,
                             slug=sub_slug,
                             title=sub.title,
@@ -495,6 +488,7 @@ def _plan_work(
         work_change.chapters.append(
             _chapter_change(
                 state,
+                source_root=plan.source_dir,
                 work_slug=source.slug,
                 slug=chapter.slug,
                 title=title,
@@ -512,7 +506,7 @@ def _plan_work(
 
     # Prune chapters that disappeared from disk (soft delete, keep history).
     if prune:
-        for existing in state.chapters_for_work(source.slug):
+        for existing in state.prunable_chapters(source.slug, plan.source_dir):
             if existing.slug in seen:
                 continue
             work_change.chapters.append(_pruned_change(existing))
@@ -558,6 +552,7 @@ def _pruned_change(existing) -> ChapterChange:
 def _chapter_change(
     state: IngestState,
     *,
+    source_root: Path,
     work_slug: str,
     slug: str,
     title: str,
@@ -572,40 +567,31 @@ def _chapter_change(
     source_url: str | None = None,
 ) -> ChapterChange:
     existing = state.get_chapter(work_slug, slug)
-    size = utf8_len(text)
-    storage_mode = "inline"
-    r2_key = None
-    body: str | None = text
-
-    if existing and existing.content_hash == content_hash and existing.storage_mode == "inline" and size <= inline_limit:
+    if existing and existing.archived_at:
+        existing = None
+    # A remote edit alone must not turn the untouched source into a new revision.
+    if existing and (existing.content_hash == content_hash or (
+        existing.source_root == str(source_root.resolve()) and existing.imported_hash == content_hash
+    )):
         return ChapterChange(
             work_slug=work_slug, chapter_slug=slug, title=title, volume_num=volume_num,
             volume_label=volume_label, chapter_number=chapter_number, rel_path=rel_path,
             action="unchanged", content_hash=content_hash, version_num=existing.version_num,
             word_count=existing.word_count, body=None, previous_hash=existing.content_hash,
+            storage_mode=existing.storage_mode, r2_key=existing.r2_key,
             source_url=source_url,
         )
 
-    if size > inline_limit:
-        if not r2_spillover:
-            raise CliError(
-                f"{work_slug}/{slug} is {human_bytes(size)} (> {human_bytes(inline_limit)})",
-                hint="Re-run with --r2-spillover, or split the file and re-ingest.",
-            )
-        storage_mode = "r2"
-        r2_key = f"chapters/{work_slug}/{slug}.md"
-        body = None
-
-    if existing is None:
-        version_num = 1
-        action = "new"
-    elif existing.content_hash == content_hash:
-        # Same content but storage mode changed (e.g. moved to R2).
-        version_num = existing.version_num + 1
-        action = "updated"
-    else:
-        version_num = state.next_version_num(work_slug, slug)
-        action = "updated"
+    word_count = count_words(text)
+    r2_key = chapter_spill_key(
+        work_slug=work_slug, chapter_slug=slug, content_hash=content_hash, body=text,
+        word_count=word_count, source_filename=rel_path, inline_limit=inline_limit, auto_version=True,
+    )
+    if r2_key and not r2_spillover:
+        raise CliError(
+            f"{work_slug}/{slug} ({utf8_len(text)} bytes) exceeds the inline or SQL statement limit",
+            hint="Re-run with --r2-spillover, or split the file and re-ingest.",
+        )
 
     return ChapterChange(
         work_slug=work_slug,
@@ -615,15 +601,15 @@ def _chapter_change(
         volume_label=volume_label,
         chapter_number=chapter_number,
         rel_path=rel_path,
-        action=action,
+        action="updated" if existing else "new",
         content_hash=content_hash,
-        version_num=version_num,
-        word_count=count_words(text),
-        storage_mode=storage_mode,
+        version_num=state.next_version_num(work_slug, slug) if existing else 1,
+        word_count=word_count,
+        storage_mode="r2" if r2_key else "inline",
         r2_key=r2_key,
-        body=body if storage_mode == "inline" else text,
+        body=text,
         previous_hash=existing.content_hash if existing else None,
-        size_bytes=size,
+        size_bytes=utf8_len(text),
         source_url=source_url,
     )
 
@@ -643,6 +629,7 @@ def _warn_if_source_drifts(source: WorkSource, change: WorkChange, plan: IngestP
 @dataclass
 class EmitDelta:
     sql_path: Path | None = None
+    batches: list[Path] = field(default_factory=list)
     import_sql: str = ""
     statements: int = 0
     r2_uploads: list[tuple[Path, str, str]] = field(default_factory=list)
@@ -659,7 +646,6 @@ def emit_delta_sql(
     r2_spillover: bool = False,
     r2_enabled: bool = False,
     inline_limit: int = CHAPTER_INLINE_LIMIT_BYTES,
-    record_state: bool = True,
     generated_covers: bool = True,
     tag_fold: list[dict] | None = None,
     tag_aliases: dict[str, str] | None = None,
@@ -697,26 +683,30 @@ def emit_delta_sql(
                 continue
             seen_media.add(key)
             result.r2_uploads.append((media_path, key, sha256_file(media_path)))
-        writer.add(upsert_work_sql(
-            slug=work.slug,
-            title=work.title,
-            author=work.author,
-            kind=work.kind,
-            status=work.status,
-            summary=work.summary,
-            word_count_total=work.word_count_total,
-            now=now,
-            cover_r2_key=cover_key,
-            lang=work.lang,
-            source_url=work.source_url,
-            source_adapter=work.source_adapter,
-        ), label=f"work {work.slug}")
-        expected["works"] += 1
+        work.cover_key = cover_key
+        # A missing folder supplies no metadata. Never replace the surviving
+        # work's author, status or summary with placeholder values on prune.
+        if changed or work.metadata_changed:
+            writer.add(upsert_work_sql(
+                slug=work.slug,
+                title=work.title,
+                author=work.author,
+                kind=work.kind,
+                status=work.status,
+                summary=work.summary,
+                word_count_total=work.word_count_total,
+                now=now,
+                cover_r2_key=cover_key,
+                lang=work.lang,
+                source_url=work.source_url,
+                source_adapter=work.source_adapter,
+            ), label=f"work {work.slug}")
+            expected["works"] += 1
 
-        for tag_sql in tag_sqls(work.slug, work.tags, now, declared=work.tags_declared, aliases=tag_aliases):
-            writer.add(tag_sql, label=f"tag {work.slug}")
-        for coll_sql in collection_sqls(work.slug, work.collections, now):
-            writer.add(coll_sql, label=f"collection {work.slug}")
+            for tag_sql in tag_sqls(work.slug, work.tags, now, declared=work.tags_declared, aliases=tag_aliases):
+                writer.add(tag_sql, label=f"tag {work.slug}")
+            for coll_sql in collection_sqls(work.slug, work.collections, now):
+                writer.add(coll_sql, label=f"collection {work.slug}")
 
         for chapter in changed:
             writer.add(upsert_chapter_sql(
@@ -734,9 +724,9 @@ def emit_delta_sql(
             if chapter.storage_mode == "r2":
                 assert r2_dir is not None and chapter.r2_key
                 assert chapter.body is not None
-                tmp = r2_dir / f"{work.slug}__{chapter.chapter_slug}.md"
+                tmp = r2_dir / f"{chapter.content_hash}.md"
                 write_text_atomic(tmp, chapter.body)
-                result.r2_uploads.append((tmp, chapter.r2_key, sha256_text(chapter.body)))
+                result.r2_uploads.append((tmp, chapter.r2_key, chapter.content_hash))
 
             writer.add(insert_version_sql(
                 work_slug=work.slug,
@@ -770,26 +760,9 @@ def emit_delta_sql(
             expected["chapters"] += 1
             expected["chapter_versions"] += 1
 
-            if record_state:
-                state.upsert_chapter(
-                    work_slug=work.slug,
-                    slug=chapter.chapter_slug,
-                    title=chapter.title,
-                    volume_num=chapter.volume_num,
-                    chapter_number=chapter.chapter_number,
-                    source_path=chapter.rel_path,
-                    content_hash=chapter.content_hash,
-                    version_num=chapter.version_num,
-                    word_count=chapter.word_count,
-                    storage_mode=chapter.storage_mode,
-                    r2_key=chapter.r2_key,
-                )
-
         for chapter in pruned:
             for sql in prune_chapter_sql(work.slug, chapter.chapter_slug, now):
                 writer.add(sql, label=f"prune {work.slug}/{chapter.chapter_slug}")
-            if record_state:
-                state.archive_chapter(work.slug, chapter.chapter_slug)
             expected["pruned"] += 1
 
         writer.add(update_word_count_sql(work.slug), label=f"wordcount {work.slug}")
@@ -800,10 +773,6 @@ def emit_delta_sql(
                 f"THEN {quote(now)} ELSE archived_at END WHERE slug = {quote(work.slug)};",
                 label=f"archive-empty {work.slug}",
             )
-        if record_state:
-            state.upsert_work(work.slug, work.title, work.kind, source_dir=str(plan.source_dir), cover_r2_key=cover_key)
-            state.set_work_word_count(work.slug, work.word_count_total)
-            state.set_work_meta_hash(work.slug, work.meta_hash)
 
     # Fold last: the canonical keepers above (and every tag this run declares)
     # must exist before legacy names merge into them.
@@ -811,7 +780,7 @@ def emit_delta_sql(
         for fold_sql in tag_fold_sqls([row]):
             writer.add(fold_sql, label=f"tag fold {row['from']}")
 
-    files = writer.close()
+    files = result.batches = writer.close()
     if len(files) == 1:
         result.sql_path = files[0]
         # Also expose a stable filename for convenience.
@@ -827,8 +796,8 @@ def emit_delta_sql(
     result.statements = sum(
         1 for line in result.import_sql.splitlines() if line.strip() and not line.strip().startswith("--")
     )
-    for path in files:
-        state.register_batch(run_id, files.index(path) + 1, path.name, path.stat().st_size)
+    for index, path in enumerate(files, start=1):
+        state.register_batch(run_id, index, path.name, path.stat().st_size, sha256_file(path))
     for local, key, digest in result.r2_uploads:
         state.register_upload(run_id, key, digest, local.stat().st_size, str(local))
     result.expected = expected
@@ -851,21 +820,20 @@ def record_delta_state(plan: IngestPlan, state: IngestState) -> None:
                 volume_num=chapter.volume_num,
                 chapter_number=chapter.chapter_number,
                 source_path=chapter.rel_path,
+                source_root=plan.source_dir,
                 content_hash=chapter.content_hash,
                 version_num=chapter.version_num,
                 word_count=chapter.word_count,
                 storage_mode=chapter.storage_mode,
                 r2_key=chapter.r2_key,
             )
-        if work.has_changes:
-            # Only the file case is knowable here; a drawn cover was already
-            # recorded by emit_delta_sql, and upsert_work COALESCEs the column.
+        if work.metadata_changed or work.added or work.updated:
             state.upsert_work(
                 work.slug,
                 work.title,
                 work.kind,
                 source_dir=str(plan.source_dir),
-                cover_r2_key=f"media/{work.slug}/{work.cover_path.name}" if work.cover_path else None,
+                cover_r2_key=work.cover_key,
             )
             state.set_work_word_count(work.slug, work.word_count_total)
             state.set_work_meta_hash(work.slug, work.meta_hash)
@@ -879,7 +847,7 @@ def sync_state_from_d1(wrangler: Wrangler, state: IngestState) -> int:
     """
     rows = wrangler.query_json(
         """
-        SELECT w.slug AS work_slug, w.title AS work_title, w.kind,
+        SELECT w.slug AS work_slug, w.title AS work_title, w.kind, w.cover_r2_key, w.word_count_total,
                c.slug AS chapter_slug, c.title AS chapter_title,
                c.volume_num, c.chapter_number,
                COALESCE(cv.content_hash, '') AS content_hash,
@@ -894,22 +862,31 @@ def sync_state_from_d1(wrangler: Wrangler, state: IngestState) -> int:
          WHERE c.archived_at IS NULL
         """
     )
-    for row in rows:
-        state.merge_remote_chapter(
-            work_slug=str(row["work_slug"]),
-            work_title=str(row["work_title"]),
-            kind=str(row.get("kind") or "novel"),
-            slug=str(row["chapter_slug"]),
-            title=str(row["chapter_title"]),
-            volume_num=int(row.get("volume_num") or 1),
-            chapter_number=int(row.get("chapter_number") or 1),
-            source_path=str(row.get("source_filename") or ""),
-            content_hash=str(row.get("content_hash") or ""),
-            version_num=int(row.get("max_version") or 1),
-            word_count=int(row.get("word_count") or 0),
-            storage_mode=str(row.get("storage_mode") or "inline"),
-            r2_key=row.get("r2_key"),
-        )
+    # Absence in the complete active snapshot matters too. A restored or
+    # recreated D1 must not inherit a false no-op from an old local hash.
+    present = {(row["work_slug"], row["chapter_slug"]) for row in rows}
+    with state.tx():
+        for chapter in state.all_chapters():
+            if (chapter.work_slug, chapter.slug) not in present:
+                state.archive_chapter(chapter.work_slug, chapter.slug)
+        for row in rows:
+            state.merge_remote_chapter(
+                work_slug=str(row["work_slug"]),
+                work_title=str(row["work_title"]),
+                cover_r2_key=row.get("cover_r2_key"),
+                work_word_count=int(row["word_count_total"]),
+                kind=str(row.get("kind") or "novel"),
+                slug=str(row["chapter_slug"]),
+                title=str(row["chapter_title"]),
+                volume_num=int(row.get("volume_num") or 1),
+                chapter_number=int(row.get("chapter_number") or 1),
+                source_path=str(row.get("source_filename") or ""),
+                content_hash=str(row.get("content_hash") or ""),
+                version_num=int(row.get("max_version") or 1),
+                word_count=int(row.get("word_count") or 0),
+                storage_mode=str(row.get("storage_mode") or "inline"),
+                r2_key=row.get("r2_key"),
+            )
     return len(rows)
 
 
@@ -920,21 +897,18 @@ def apply_delta(
     *,
     state: IngestState,
     run_id: str,
-    out_dir: Path,
     r2_bucket: str | None = None,
     progress: bool = True,
 ) -> dict:
-    if r2_bucket and delta.r2_uploads:
+    if delta.r2_uploads:
         from .bootstrap import upload_r2_assets
 
         upload_r2_assets(wrangler, delta.r2_uploads, bucket=r2_bucket, state=state, run_id=run_id, progress=progress)
-    files = sorted(out_dir.glob("import_*.sql")) or ([delta.sql_path] if delta.sql_path else [])
     applied = 0
-    for i, path in enumerate(files, start=1):
-        if path is None:
-            continue
+    for i, path in enumerate(delta.batches, start=1):
         if state.is_batch_applied(run_id, i):
             continue
+        state.verify_batch(run_id, i, path)
         wrangler.execute_file(path)
         state.mark_batch(run_id, i, "applied")
         applied += 1
@@ -951,6 +925,7 @@ def run_ingest(
     state: IngestState,
     wrangler: Wrangler | None,
     prune: bool = False,
+    allow_empty_prune: bool = False,
     split_pattern: str | None = None,
     split_literal: str | None = None,
     r2_spillover: bool = False,
@@ -972,6 +947,7 @@ def run_ingest(
         source_dir,
         state,
         prune=prune,
+        allow_empty_prune=allow_empty_prune,
         split_pattern=split_pattern,
         split_literal=split_literal,
         r2_spillover=r2_spillover,
@@ -1025,7 +1001,6 @@ def run_ingest(
         run_id=run_id,
         r2_spillover=r2_spillover,
         r2_enabled=bool(r2_bucket),
-        record_state=mark_applied and not will_apply,
         generated_covers=generated_covers,
         tag_fold=fold,
         tag_aliases=aliases,
@@ -1033,7 +1008,7 @@ def run_ingest(
     apply_info = {}
     if will_apply:
         apply_info = apply_delta(
-            wrangler, delta, state=state, run_id=run_id, out_dir=out_dir, r2_bucket=r2_bucket, progress=progress
+            wrangler, delta, state=state, run_id=run_id, r2_bucket=r2_bucket, progress=progress
         )
     elif mark_applied:
         record_delta_state(plan, state)

@@ -721,6 +721,16 @@ class WorkflowContractTests(unittest.TestCase):
         text = self.workflow("backup.yml")
         self.assertIn("python3 scripts/deploy_config.py", text)
         self.assertLess(text.index("deploy_config.py"), text.index("--mode d1-workflow"))
+        downloads = text.split("Back up R2 objects referenced by D1")[1].split("--mode r2-verify")[0]
+        self.assertEqual(downloads.count("--config wrangler.deploy.jsonc"), 2)
+
+    def test_backup_retries_interrupted_rebuild_and_rejects_partial_downloads(self):
+        text = self.workflow("backup.yml")
+        self.assertIn("serialstead_fts_backup", text)
+        self.assertIn('--file "$BACKUP_DIR/rebuild-fts.sql"', text)
+        self.assertIn('[ "$status" -eq 2 ]', text)
+        self.assertIn('[ ! -s "$BACKUP_DIR/d1-export.sql" ]', text)
+        self.assertNotIn('${{ secrets.BACKUP_PASSPHRASE }}', text.split("Encrypt the backup")[1].split("env:")[0])
 
     def test_both_workflows_require_and_render_deploy_hostname(self):
         # Full render now requires DEPLOY_HOSTNAME, so both workflows must
@@ -810,7 +820,7 @@ class WorkflowContractTests(unittest.TestCase):
             "library", Path("/tmp/x.sql"), remote=True, wrangler_bin="wrangler",
             config="wrangler.deploy.jsonc",
         )
-        self.assertIn('CONFIG=("wrangler.deploy.jsonc")', script)
+        self.assertIn('CONFIG=(--config wrangler.deploy.jsonc)', script)
         self.assertIn('"${CONFIG[@]}"', script)
         # Without a config the array is empty, so the flags vanish cleanly.
         plain = d1_export_workflow("library", Path("/tmp/x.sql"), remote=False, wrangler_bin="wrangler")

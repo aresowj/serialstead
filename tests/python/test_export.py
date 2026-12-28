@@ -3,24 +3,37 @@
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
+import subprocess
 import threading
 import unittest
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from tests.python.helpers import TempWorkspace, run_cli
 
-from lib.export import export_via_api, parse_d1_export, rebuild_from_export
+from lib.export import (
+    DROP_FTS_SQL, RECREATE_FTS_SQL, backup_state, export_via_api, parse_d1_export, rebuild_from_export,
+)
 
 
 def library_handler(record: list[dict]):
     class Handler(BaseHTTPRequestHandler):
+        fail_path = None
+        invalid_path = None
+
         def log_message(self, *args):  # silence
             pass
 
         def do_GET(self):  # noqa: N802
             record.append({"path": self.path, "headers": dict(self.headers)})
             path = self.path.split("?")[0]
+            if path == self.fail_path:
+                return self._json({"error": "offline"}, status=503)
+            if path == self.invalid_path:
+                return self._json({})
             if path == "/api/works":
                 return self._json({
                     "items": [
@@ -102,6 +115,20 @@ def library_handler(record: list[dict]):
     return Handler
 
 
+class StateBackupTests(TempWorkspace):
+    def test_snapshot_contains_committed_rows_still_in_wal(self):
+        path = self.state_dir / "ingest_state.sqlite3"
+        with closing(sqlite3.connect(path)) as live:
+            live.executescript("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE runs (id TEXT);
+                PRAGMA wal_checkpoint(TRUNCATE);
+                INSERT INTO runs VALUES ('latest');
+            """)
+            with closing(sqlite3.connect(backup_state(path, self.out))) as snapshot:
+                self.assertEqual(snapshot.execute("SELECT id FROM runs").fetchall(), [("latest",)])
+
+
 class ApiExportTests(TempWorkspace):
     def setUp(self):
         super().setUp()
@@ -173,8 +200,134 @@ class ApiExportTests(TempWorkspace):
             server.shutdown()
             server.server_close()
 
+    def test_partial_export_fails_even_if_only_the_version_list_is_unavailable(self):
+        for endpoint in ("/api/bookmarks", "/api/works/novel-a/chapters/10/versions"):
+            with self.subTest(endpoint=endpoint):
+                self.server.RequestHandlerClass.fail_path = endpoint
+                proc = run_cli([
+                    "export", "--mode", "api", "--base-url", self.base, "--out-dir", str(self.out),
+                    "--state-dir", str(self.state_dir), "--json",
+                ])
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn(endpoint, json.loads(proc.stdout)["warnings"][0])
+
+    def test_empty_api_responses_are_not_valid_exports(self):
+        for endpoint in ("/api/works", "/api/works/novel-a/chapters/001-one",
+                         "/api/works/novel-a/chapters/10/versions/1"):
+            with self.subTest(endpoint=endpoint):
+                self.server.RequestHandlerClass.invalid_path = endpoint
+                proc = run_cli([
+                    "export", "--mode", "api", "--base-url", self.base, "--out-dir", str(self.out),
+                    "--state-dir", str(self.state_dir), "--quiet"
+                ])
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(endpoint, proc.stderr)
+
 
 class D1WorkflowTests(TempWorkspace):
+    def seed_search(self):
+        self.db.executescript("""
+            INSERT INTO works (id,slug,title,created_at,updated_at) VALUES (1,'demo','Demo','x','x');
+            INSERT INTO chapters (id,work_id,slug,title,active_version_id,updated_at)
+              VALUES (1,1,'first','First',11,'x'), (2,1,'second','Second',22,'x');
+            INSERT INTO chapter_versions
+              (id,chapter_id,version_num,content_hash,storage_mode,body_text,r2_key,source_filename,created_at)
+              VALUES (11,1,1,'h','inline','Inline text',NULL,'a','x'),
+                     (22,2,1,'h','r2',NULL,'b.md','b','x');
+            INSERT INTO chapters_fts VALUES ('demo','first','First','Inline text'),
+                                            ('demo','second','Second','Searchable excerpt');
+        """)
+
+    def assert_search(self, db):
+        self.assertEqual(db.execute("SELECT count(*) FROM chapters_fts").fetchone()[0], 2)
+        self.assertEqual(db.execute(
+            "SELECT count(*) FROM chapters_fts WHERE chapters_fts MATCH 'excerpt'"
+        ).fetchone()[0], 1)
+
+    def test_script_keeps_search_on_success_failure_and_restore(self):
+        self.seed_search()
+        wrangler = self.tmp / "test wrangler"
+        wrangler.write_text("""#!/usr/bin/env python3
+import os, sqlite3, sys
+from pathlib import Path
+args = sys.argv
+def option(name):
+    return args[args.index(name) + 1]
+assert Path(option('--config')) == Path(__file__).parent / 'config file.jsonc'
+db = sqlite3.connect(os.environ['FAKE_WRANGLER_DB'])
+if args[2] == 'execute':
+    sql = option('--command') if '--command' in args else Path(option('--file')).read_text()
+    assert not sql.startswith('--')
+    db.executescript(sql)
+else:
+    assert args[2] == 'export'
+    assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='chapters_fts'").fetchone()
+    if os.environ.get('FAIL_EXPORT'):
+        sys.exit(1)
+    Path(option('--output')).write_text('\\n'.join(db.iterdump()))
+""")
+        wrangler.chmod(0o755)
+        (self.tmp / "config file.jsonc").write_text("{}")
+        proc = run_cli([
+            "export", "--mode", "d1-workflow", "--db", "library", "--out-dir", str(self.out),
+            "--wrangler-bin", str(wrangler), "--config", "config file.jsonc",
+        ], cwd=self.tmp)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for fail in ("", "1"):
+            proc = subprocess.run(["bash", self.out / "d1-export.sh"], capture_output=True, text=True,
+                                  env={**os.environ, "FAIL_EXPORT": fail})
+            self.assertEqual(proc.returncode, int(bool(fail)), proc.stderr)
+            self.assert_search(self.db)
+        restored = sqlite3.connect(":memory:")
+        self.addCleanup(restored.close)
+        restored.executescript((self.out / "d1-export.sql").read_text())
+        for _ in range(2):
+            restored.executescript((self.out / "rebuild-fts.sql").read_text())
+            self.assert_search(restored)
+
+    def test_retry_after_interrupted_backup_preserves_staged_search(self):
+        self.seed_search()
+        self.db.executescript(DROP_FTS_SQL)
+        self.db.executescript(DROP_FTS_SQL)
+        self.db.executescript(RECREATE_FTS_SQL)
+        self.assert_search(self.db)
+
+    def test_wrangler_dump_round_trips_escaped_multiline_text(self):
+        sql = r"""
+            INSERT INTO "works" ("id","slug","title") VALUES(1,'demo','Demo');
+            INSERT INTO "chapters" ("id","work_id","slug","title","active_version_id") VALUES(2,1,'a','A',3);
+            INSERT INTO "chapter_versions" ("id","chapter_id","storage_mode","body_text")
+              VALUES(3,2,'inline',replace(replace('It''s; -- ready,\r\n二\n','\r',char(13)),'\n',char(10)));
+        """
+        dump = self.tmp / "dump.sql"
+        dump.write_text(sql)
+        result = rebuild_from_export(dump, self.out)
+        self.assertEqual(result.chapters, 1)
+        self.assertEqual((self.out / "demo/001-a.md").read_bytes(), "It's; -- ready,\r\n二\n".encode())
+
+    def test_incomplete_sql_exports_fail_without_writing_empty_chapters(self):
+        dump = self.tmp / "dump.sql"
+        for version in ("", "'inline',NULL", "'r2',NULL", "'inline',unsupported('body')"):
+            with self.subTest(version=version):
+                sql = """
+                    INSERT INTO works (id,slug,title) VALUES (1,'demo','Demo');
+                    INSERT INTO chapters (id,work_id,slug,title,active_version_id) VALUES (2,1,'a','A',3);
+                """
+                if version:
+                    sql += f"INSERT INTO chapter_versions (id,chapter_id,storage_mode,body_text) VALUES(3,2,{version});"
+                dump.write_text(sql)
+                proc = run_cli(["export", "--mode", "sql-parse", "--export-file", str(dump),
+                                "--out-dir", str(self.out), "--quiet"])
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse(list(self.out.rglob("*.md")))
+
+    def test_empty_or_unrecognized_dump_is_not_a_successful_reconstruction(self):
+        dump = self.tmp / "dump.sql"
+        dump.write_text("PRAGMA defer_foreign_keys=TRUE;")
+        proc = run_cli(["export", "--mode", "sql-parse", "--export-file", str(dump),
+                        "--out-dir", str(self.out), "--quiet"])
+        self.assertNotEqual(proc.returncode, 0)
+
     def test_d1_workflow_script_is_safe_and_complete(self):
         proc = run_cli([
             "export", "--mode", "d1-workflow", "--db", "library", "--out-dir", str(self.out),

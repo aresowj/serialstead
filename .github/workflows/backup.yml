@@ -67,9 +67,7 @@ jobs:
           [ -z "${DATABASE_ID:-}" ] && missing+=("var DATABASE_ID")
           [ -z "${WORKER_NAME:-}" ] && missing+=("var WORKER_NAME")
           [ -z "${DEPLOY_HOSTNAME:-}" ] && missing+=("var DEPLOY_HOSTNAME")
-          if [ "${{ inputs.mode }}" != "d1" ] && [ -z "${R2_BUCKET_NAME:-}" ]; then
-            missing+=("var R2_BUCKET_NAME")
-          fi
+          [ -z "${R2_BUCKET_NAME:-}" ] && missing+=("var R2_BUCKET_NAME")
           [ -z "${BACKUP_PASSPHRASE:-}" ] && missing+=("secret BACKUP_PASSPHRASE")
 
           if [ ${#missing[@]} -gt 0 ]; then
@@ -123,11 +121,14 @@ jobs:
       - name: Export D1 (drop FTS -> export -> rebuild FTS)
         id: d1_export
         if: ${{ inputs.mode != 'r2' }}
+        env:
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
         run: |
           set -euo pipefail
           python3 scripts/library_cli.py export \
             --mode d1-workflow \
             --db library \
+            --r2-bucket "$R2_BUCKET_NAME" \
             --remote \
             --out-dir "$BACKUP_DIR" \
             --wrangler-bin "$(pwd)/node_modules/.bin/wrangler" \
@@ -137,34 +138,28 @@ jobs:
           test -s "$BACKUP_DIR/d1-export.sql"
           echo "D1 export: $(du -h "$BACKUP_DIR/d1-export.sql" | cut -f1)"
 
-      # If the job was killed between dropping and recreating the FTS table,
-      # search would be broken until someone noticed. Recreate it if absent.
-      # (Only when absent, so this never duplicates rows.)
-      - name: Ensure the FTS index exists
-        # Only after a failed export: that is the one path where the table may
-        # have been dropped without being recreated. Never run after a skipped
-        # preflight (it would just produce a confusing auth error).
-        if: always() && failure() && steps.d1_export.outcome == 'failure' && inputs.mode != 'r2'
+      # A killed rebuild may have recreated the table without populating it.
+      # The staging table is removed only once all search rows are restored.
+      - name: Recover an interrupted FTS rebuild
+        if: always() && (steps.d1_export.outcome == 'failure' || steps.d1_export.outcome == 'cancelled')
         run: |
           set -euo pipefail
+          test -s "$BACKUP_DIR/rebuild-fts.sql"
           n=$(
             npx wrangler d1 execute library --remote --yes --json \
               --config wrangler.deploy.jsonc \
-              --command "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'chapters_fts'" \
+              --command "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'serialstead_fts_backup'" \
             | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['results'][0]['n'])"
           )
-          if [ "$n" = "0" ]; then
-            echo "chapters_fts missing; rebuilding from active inline versions"
-            python3 -c "import sys; sys.path.insert(0,'scripts'); from lib.export import RECREATE_FTS_SQL; print(RECREATE_FTS_SQL)" > /tmp/rebuild-fts.sql
+          if [ "$n" = "1" ]; then
             npx wrangler d1 execute library --remote --yes --config wrangler.deploy.jsonc \
-              --file /tmp/rebuild-fts.sql
-          else
-            echo "chapters_fts present; nothing to restore"
+              --file "$BACKUP_DIR/rebuild-fts.sql"
           fi
 
       - name: Back up R2 objects referenced by D1
         if: ${{ inputs.mode != 'd1' }}
         env:
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -173,13 +168,20 @@ jobs:
           # Preferred: list the whole bucket so orphans no row references are
           # still captured. Falls back to D1-derived keys if listing fails.
           if python3 scripts/library_cli.py export \
-               --mode r2 --r2-all --r2-bucket "${{ vars.R2_BUCKET_NAME }}" \
+               --mode r2 --r2-all --r2-bucket "$R2_BUCKET_NAME" \
+               --config wrangler.deploy.jsonc \
                --remote --out-dir "$BACKUP_DIR/r2" --quiet; then
             echo "R2 backup: full bucket listing"
           else
+            status=$?
+            # A partial download must not be replaced by a smaller manifest.
+            if [ "$status" -eq 2 ] || [ ! -s "$BACKUP_DIR/d1-export.sql" ]; then
+              exit "$status"
+            fi
             echo "::warning::full bucket listing failed; falling back to D1-derived keys"
             python3 scripts/library_cli.py export \
-              --mode r2 --r2-bucket "${{ vars.R2_BUCKET_NAME }}" --remote \
+              --mode r2 --r2-bucket "$R2_BUCKET_NAME" --remote \
+              --config wrangler.deploy.jsonc \
               --export-file "$BACKUP_DIR/d1-export.sql" \
               --out-dir "$BACKUP_DIR/r2" --quiet
           fi
@@ -209,7 +211,7 @@ jobs:
       - name: Encrypt the backup
         run: |
           set -euo pipefail
-          if [ -z "${{ secrets.BACKUP_PASSPHRASE }}" ]; then
+          if [ -z "${BACKUP_PASSPHRASE:-}" ]; then
             echo "::error::BACKUP_PASSPHRASE is not set; refusing to upload a plaintext library dump"
             exit 1
           fi

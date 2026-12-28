@@ -509,9 +509,18 @@ def write_work_dir(root_dir: Path, source: WorkSource, overwrite: bool = False) 
     """Materialise a WorkSource under `root_dir/<slug>/`."""
     work_dir = ensure_dir(root_dir / source.slug)
     write_work_meta(work_dir, source)
+    used: set[Path] = set()
     for chapter in source.chapters:
         suffix = chapter.path.suffix if chapter.path.suffix.lower() in CHAPTER_SUFFIXES else ".md"
-        target = work_dir / chapter_filename(chapter.number, chapter.title, suffix)
+        directory = work_dir if chapter.volume_num == 1 else ensure_dir(work_dir / f"vol-{chapter.volume_num}")
+        target = directory / chapter_filename(chapter.number, chapter.title, suffix)
+        # Two titles can normalize to the same filename even within a volume.
+        base = target.stem
+        counter = 2
+        while target in used:
+            target = directory / f"{base}-{counter}{suffix}"
+            counter += 1
+        used.add(target)
         if target.exists() and not overwrite and target.read_text(encoding="utf-8", errors="ignore").strip():
             continue
         write_text_atomic(target, chapter.text if chapter.text.endswith("\n") else chapter.text + "\n")
