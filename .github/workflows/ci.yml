@@ -31,7 +31,11 @@ jobs:
 
       - run: npx tsc --noEmit
 
+      - run: npx tsc -p tsconfig.local.json --noEmit
+
       - run: npm test
+
+      - run: npm run test:local
 
       - name: Exercise CLI import and restore with local Wrangler
         run: python3 tests/integration/library_cli.py
