@@ -21,14 +21,20 @@
       content="A self-hosted, private, versioned archive for web fiction, articles, and notes on Cloudflare Workers, D1, R2, and Access."
     />
     <meta property="og:url" content="https://serialstead.kagami.biz/" />
+    <meta property="og:image" content="https://serialstead.kagami.biz/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Serialstead — Your stories. A place to stay." />
 
     <!-- Twitter Card -->
-    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Serialstead — Your stories. A place to stay." />
     <meta
       name="twitter:description"
       content="A self-hosted, private, versioned archive for web fiction, articles, and notes."
     />
+    <meta name="twitter:image" content="https://serialstead.kagami.biz/og-image.png" />
+    <meta name="twitter:image:alt" content="Serialstead — Your stories. A place to stay." />
 
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./styles.css" />
@@ -76,7 +82,10 @@
       <section id="top" class="hero">
         <div class="container hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow">Self-hosted · Private · Versioned Archive</p>
+            <div class="eyebrow-row">
+              <p class="eyebrow">Self-hosted · Private · Versioned Archive</p>
+              <a class="version-pill" href="https://github.com/aresowj/serialstead/releases/tag/v1.0.1">v1.0.1</a>
+            </div>
             <h1>Your stories.<br />A place to stay.</h1>
             <p class="lead">
               Serialstead is a self-hosted, private, versioned archive for web fiction, articles,
@@ -89,7 +98,8 @@
               <a class="btn btn--secondary" href="#self-host">Self-host Serialstead</a>
             </div>
             <p class="hero-note">
-              Open source (AGPL-3.0). Runs on your own Cloudflare Workers, D1, R2, and Access account.
+              Open source (AGPL-3.0) for your own Cloudflare Workers, D1, R2, and Access account.
+              Separate from any future standalone iOS App Store release.
             </p>
           </div>
 
@@ -377,8 +387,9 @@
               <span class="feature-num">06</span>
               <h3>Covers &amp; ongoing follows</h3>
               <p>
-                Procedural covers shared by CLI and Worker, private R2 media, optional opt-in
-                Workers AI assists, and a scheduled follow-cron for URLs you register.
+                Procedural covers shared by CLI and Worker, private R2 media, a scheduled
+                follow-cron for URLs you register, and opt-in Workers AI assists (summary and tag
+                drafts, prompt-reviewed cover candidates, and reader paragraph illustrations).
               </p>
             </article>
           </div>
@@ -435,11 +446,11 @@
                 public read-only demo Worker—served without D1, R2, AI, or cron bindings.
               </p>
               <div class="demo-books" aria-label="Sample works in the public demo">
-                <span class="book-pill">Alice’s Adventures in Wonderland</span>
-                <span class="book-pill">Frankenstein</span>
-                <span class="book-pill">Pride and Prejudice</span>
-                <span class="book-pill">西遊記</span>
-                <span class="book-pill">坊っちゃん</span>
+                <span class="book-pill" lang="en">Alice’s Adventures in Wonderland</span>
+                <span class="book-pill" lang="en">Frankenstein</span>
+                <span class="book-pill" lang="en">Pride and Prejudice</span>
+                <span class="book-pill" lang="zh-Hant">西遊記</span>
+                <span class="book-pill" lang="ja">坊っちゃん</span>
               </div>
             </div>
             <div class="demo-callout-actions">
@@ -504,13 +515,14 @@ npm run dev                      <span class="code-comment"># http://localhost:8
           </div>
 
           <div class="ios-note">
-            <strong>Note on iOS:</strong> The repository includes a source-available Capacitor 7
-            project with an on-device SQLite store, StoreKit 2, and CloudKit sync bridges for
-            building locally in Xcode (see
+            <strong>Self-hosted Cloudflare vs. iOS:</strong> Serialstead today is an AGPL-3.0
+            self-hosted Cloudflare web app. The repository also includes a source-available
+            Capacitor 7 project with an on-device SQLite store, StoreKit 2, and CloudKit sync
+            bridges for building locally in Xcode (see
             <a href="https://github.com/aresowj/serialstead/blob/main/docs/IOS_SETUP.md">docs/IOS_SETUP.md</a>
             and
             <a href="https://github.com/aresowj/serialstead/blob/main/docs/SYNC.md">docs/SYNC.md</a>).
-            It is not a released App Store app.
+            Any future standalone iOS App Store release is separate from the self-hosted Cloudflare deployment.
           </div>
         </div>
       </section>
@@ -537,9 +549,10 @@ npm run dev                      <span class="code-comment"># http://localhost:8
           <nav class="footer-links" aria-label="Footer">
             <a href="https://serialstead-demo.kagami.biz">Live demo</a>
             <a href="https://github.com/aresowj/serialstead">GitHub</a>
-            <a href="https://github.com/aresowj/serialstead/blob/main/docs/GETTING_STARTED.md">Getting started</a>
-            <a href="https://github.com/aresowj/serialstead/blob/main/docs/RESPONSIBLE_USE.md">Responsible use</a>
-            <a href="https://github.com/aresowj/serialstead/blob/main/SECURITY.md">Security</a>
+            <a href="https://github.com/aresowj/serialstead/releases">Changelog</a>
+            <a href="/privacy">Privacy</a>
+            <a href="/support">Support</a>
+            <a href="/terms">Terms</a>
             <a href="https://github.com/aresowj/serialstead/blob/main/LICENSE">AGPL-3.0 License</a>
           </nav>
         </div>

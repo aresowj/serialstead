@@ -244,7 +244,7 @@ export async function renderHome(root, { prefs, initialQuery = "", savePrefs, re
   // Kinds + status chips
   const kindRow = el("div", { class: "chip-row", role: "group", "aria-label": t("home.filter-kind") });
   const statusRow = el("div", { class: "chip-row", role: "group", "aria-label": t("home.filter-status") });
-  const tagRow = el("div", { class: "chip-row", role: "group", "aria-label": t("home.filter-tag") });
+  const tagRow = el("div", { class: "chip-row chip-row--wrap", role: "group", "aria-label": t("home.filter-tag") });
   const quickRow = el("div", { class: "chip-row", role: "group", "aria-label": t("home.quick-filters") });
 
   /** Picks one work at random from the shelf the current filters describe. */
