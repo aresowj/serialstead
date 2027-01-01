@@ -21,7 +21,7 @@
  * defers the edits client-side and replays them.
  */
 
-const VERSION = "v059bf14fb91d3d";
+const VERSION = "vabbb70658a5c30";
 const SHELL_CACHE = `library-shell-${VERSION}`;
 const FONT_CACHE = "library-fonts-0d0f16ab";
 const CONTENT_CACHE = "library-content-v1";

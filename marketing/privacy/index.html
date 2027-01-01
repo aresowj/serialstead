@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Privacy Policy — Serialstead</title>
+    <meta
+      name="description"
+      content="Privacy policy for Serialstead: no tracking scripts, no cookies on the marketing site or demo, and full data ownership on your self-hosted Cloudflare instance."
+    />
+    <meta name="theme-color" content="#f7f4ee" />
+    <meta name="color-scheme" content="light" />
+    <link rel="canonical" href="https://serialstead.kagami.biz/privacy" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Serialstead" />
+    <meta property="og:title" content="Privacy Policy — Serialstead" />
+    <meta
+      property="og:description"
+      content="No tracking scripts, no cookies, and full data ownership on your self-hosted Cloudflare instance."
+    />
+    <meta property="og:url" content="https://serialstead.kagami.biz/privacy" />
+    <meta property="og:image" content="https://serialstead.kagami.biz/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Serialstead — Your stories. A place to stay." />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Privacy Policy — Serialstead" />
+    <meta
+      name="twitter:description"
+      content="No tracking scripts, no cookies, and full data ownership on your self-hosted Cloudflare instance."
+    />
+    <meta name="twitter:image" content="https://serialstead.kagami.biz/og-image.png" />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/" aria-label="Serialstead home">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="14" fill="#efeae1" />
+            <path d="M20 13h20a4 4 0 0 1 4 4v34l-12-7-12 7V17a4 4 0 0 1 4-4z" fill="#8a5a2b" />
+            <path d="M26 22h12M26 29h12M26 36h8" stroke="#f7f4ee" stroke-width="2.4" stroke-linecap="round" />
+          </svg>
+          <span>Serialstead</span>
+        </a>
+
+        <button
+          id="nav-toggle"
+          class="nav-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="site-nav"
+          aria-label="Toggle navigation menu"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
+          <span>Menu</span>
+        </button>
+
+        <nav id="site-nav" class="nav-links" aria-label="Primary">
+          <a href="/#ownership">Ownership</a>
+          <a href="/#reading">Reading</a>
+          <a href="/#self-host">Self-host</a>
+          <a href="/support">Support</a>
+          <a class="btn btn--primary btn--sm" href="https://serialstead-demo.kagami.biz">Explore the demo</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="doc-page">
+      <div class="container doc-container">
+        <div class="doc-breadcrumb">
+          <a href="/">Home</a> / Privacy Policy
+        </div>
+
+        <header class="doc-header">
+          <p class="eyebrow">Privacy</p>
+          <h1>Privacy Policy</h1>
+          <p class="lead">
+            Serialstead is built to keep your reading archive private and under your own control.
+            This page describes what data is handled on this website, the read-only demo, and
+            self-hosted or local-first builds.
+          </p>
+          <p class="doc-meta">Last updated: January 1, 2027</p>
+        </header>
+
+        <div class="doc-body">
+          <section>
+            <h2>This marketing site (serialstead.kagami.biz)</h2>
+            <ul>
+              <li><strong>No tracking scripts or analytics:</strong> This site loads no third-party advertising, behavioral tracking, or analytics scripts.</li>
+              <li><strong>No cookies:</strong> This site does not set first-party or third-party cookies, and has no accounts, logins, or forms.</li>
+              <li><strong>Hosting logs:</strong> Like any static website, the hosting provider (Vercel) processes standard HTTP request metadata (such as IP address, user agent, and requested path) to deliver pages and protect against abuse.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2>Read-only live demo (serialstead-demo.kagami.biz)</h2>
+            <ul>
+              <li><strong>Read-only static dataset:</strong> The demo Worker serves pre-built sample works over <code>GET</code> and <code>HEAD</code> only. All write methods are rejected.</li>
+              <li><strong>No persistent user data:</strong> It has no D1 database, no R2 bucket, no Workers AI binding, and no cron triggers. It does not accept uploads, create accounts, or set cookies.</li>
+              <li><strong>Edge delivery:</strong> Cloudflare serves the demo Worker and handles standard network/security request processing under Cloudflare’s infrastructure policies.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2>Self-hosted Cloudflare instances</h2>
+            <p>
+              When you self-host Serialstead, you deploy the Worker, D1 database, R2 bucket, and
+              Cloudflare Access policy inside your own Cloudflare account. The Serialstead project
+              maintainers do not operate a central server and never receive your imported texts,
+              bookmarks, highlights, reading progress, or credentials.
+            </p>
+            <ul>
+              <li><strong>Private by default:</strong> Responses send <code>noindex</code> headers and <code>Cache-Control: private, no-store</code>. R2 buckets stay private with no public bucket access.</li>
+              <li><strong>Optional Workers AI assists:</strong> AI features (summary and tag drafts, prompt-reviewed cover art candidates, and reader paragraph illustrations) are strictly opt-in. Nothing is sent to a model unless you explicitly trigger an assist in your own Cloudflare account.</li>
+              <li><strong>Your Access boundary:</strong> Everyone you admit through your Cloudflare Access policy shares that instance’s library. You control who has access and how backups are exported and retained.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2>Local-first iOS build (source-available)</h2>
+            <p>
+              The repository includes a source-available Capacitor project for building locally in
+              Xcode. It is separate from any future standalone App Store release.
+            </p>
+            <ul>
+              <li><strong>On-device storage:</strong> Library metadata, chapter text, bookmarks, and reading progress are stored locally on your device in SQLite.</li>
+              <li><strong>Optional iCloud / CloudKit sync:</strong> If you enable sync in a build you configure, data syncs through your own Apple iCloud private database rather than a Serialstead-operated server.</li>
+            </ul>
+            <p>
+              If a standalone Serialstead iOS app is later published on the App Store, this policy
+              will be updated before release with any details specific to that distributed build.
+            </p>
+          </section>
+
+          <section>
+            <h2>Questions and security reports</h2>
+            <p>
+              For privacy questions or general inquiries, open an issue on
+              <a href="https://github.com/aresowj/serialstead/issues">GitHub Issues</a>.
+            </p>
+            <div class="doc-callout">
+              <strong>Found a security vulnerability?</strong> Do not post it in a public issue.
+              Use GitHub’s private vulnerability reporting via the
+              <a href="https://github.com/aresowj/serialstead/security">Security tab</a>
+              (see <a href="https://github.com/aresowj/serialstead/blob/main/SECURITY.md">SECURITY.md</a>).
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">
+                <rect width="64" height="64" rx="14" fill="#efeae1" />
+                <path d="M20 13h20a4 4 0 0 1 4 4v34l-12-7-12 7V17a4 4 0 0 1 4-4z" fill="#8a5a2b" />
+                <path d="M26 22h12M26 29h12M26 36h8" stroke="#f7f4ee" stroke-width="2.4" stroke-linecap="round" />
+              </svg>
+              <span>Serialstead</span>
+            </a>
+            <p>
+              A self-hosted, private, versioned archive for web fiction, articles, and notes.
+              Imported content remains your own and is not covered by the code license.
+            </p>
+          </div>
+
+          <nav class="footer-links" aria-label="Footer">
+            <a href="https://serialstead-demo.kagami.biz">Live demo</a>
+            <a href="https://github.com/aresowj/serialstead">GitHub</a>
+            <a href="https://github.com/aresowj/serialstead/releases">Changelog</a>
+            <a href="/privacy">Privacy</a>
+            <a href="/support">Support</a>
+            <a href="/terms">Terms</a>
+            <a href="https://github.com/aresowj/serialstead/blob/main/LICENSE">AGPL-3.0 License</a>
+          </nav>
+        </div>
+
+        <div class="footer-meta">
+          <span>© 2026 Weijie Ou and contributors · Licensed under AGPL-3.0.</span>
+          <span>No tracking scripts. No cookies. Static HTML, CSS, and minimal JS.</span>
+        </div>
+      </div>
+    </footer>
+
+    <script src="/script.js" defer></script>
+  </body>
+</html>

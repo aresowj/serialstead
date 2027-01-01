@@ -5,8 +5,10 @@
 
 :root {
   --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino,
-    "Songti SC", "Noto Serif CJK SC", "Hiragino Mincho ProN", Georgia, serif;
+    Georgia, "Times New Roman", "Liberation Serif", "FreeSerif", "DejaVu Serif",
+    "Songti SC", "Noto Serif CJK SC", "Hiragino Mincho ProN", serif;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue",
+    "Liberation Sans", "FreeSans", "DejaVu Sans",
     "PingFang SC", "Hiragino Sans", "Noto Sans CJK SC", sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -1271,4 +1273,170 @@ code, pre {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 0.5rem 1.5rem;
+}
+
+/* Version badge */
+.eyebrow-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 0.9rem;
+  margin-bottom: 0.85rem;
+}
+
+.eyebrow-row .eyebrow {
+  margin-bottom: 0;
+}
+
+.version-pill {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid rgba(138, 90, 43, 0.22);
+  border-radius: 999px;
+  padding: 0.14rem 0.58rem;
+  text-decoration: none;
+  line-height: 1.35;
+}
+
+.version-pill:hover {
+  background: #e9d7be;
+  color: var(--accent-hover);
+  text-decoration: none;
+}
+
+/* Static documentation / legal pages (/privacy, /support, /terms) */
+.doc-page {
+  padding-block: clamp(2.75rem, 6vw, 4.75rem) clamp(3.5rem, 7vw, 5.5rem);
+}
+
+.doc-container {
+  max-width: 48rem;
+}
+
+.doc-breadcrumb {
+  font-size: 0.85rem;
+  color: var(--ink-faint);
+  margin-bottom: 1.25rem;
+}
+
+.doc-breadcrumb a {
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+
+.doc-breadcrumb a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.doc-header {
+  padding-bottom: 1.75rem;
+  border-bottom: 1px solid var(--line-strong);
+  margin-bottom: 2.25rem;
+}
+
+.doc-header h1 {
+  font-size: clamp(2rem, 4vw, 2.9rem);
+  margin-bottom: 0.75rem;
+}
+
+.doc-meta {
+  font-size: 0.86rem;
+  color: var(--ink-faint);
+  margin-top: 0.75rem;
+}
+
+.doc-body section + section {
+  margin-top: 2.25rem;
+  padding-top: 1.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.doc-body h2 {
+  font-size: 1.38rem;
+  margin-bottom: 0.7rem;
+}
+
+.doc-body p {
+  color: var(--ink-soft);
+  margin-bottom: 0.9rem;
+}
+
+.doc-body p:last-child {
+  margin-bottom: 0;
+}
+
+.doc-body ul {
+  margin: 0.65rem 0 0.95rem;
+  padding-left: 1.3rem;
+  color: var(--ink-soft);
+}
+
+.doc-body li + li {
+  margin-top: 0.45rem;
+}
+
+.doc-body strong {
+  color: var(--ink);
+}
+
+.doc-callout {
+  margin-top: 1.25rem;
+  padding: 1.05rem 1.2rem;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  font-size: 0.94rem;
+  color: var(--ink-soft);
+}
+
+.doc-links-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.95rem;
+  margin-top: 1rem;
+}
+
+@media (max-width: 620px) {
+  .doc-links-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.doc-link-card {
+  display: block;
+  padding: 1rem 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  text-decoration: none;
+  color: var(--ink);
+  transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease);
+}
+
+.doc-link-card:hover {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+  color: var(--ink);
+}
+
+.doc-link-card strong {
+  display: block;
+  font-family: var(--font-serif);
+  font-size: 1.06rem;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.doc-link-card span {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--ink-soft);
+  line-height: 1.45;
 }

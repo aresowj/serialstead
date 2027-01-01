@@ -32,8 +32,9 @@ export function coverNode(work, { className = "cover" } = {}) {
         e.currentTarget.remove();
       },
     });
-    node.append(img, fallback);
-    img.addEventListener("load", () => fallback.remove?.(), { once: true });
+    node.append(fallback, img);
+    if (img.complete && img.naturalWidth > 0) fallback.remove?.();
+    else img.addEventListener("load", () => fallback.remove?.(), { once: true });
   } else {
     node.append(fallback);
   }
@@ -174,7 +175,7 @@ export function workCard(work, prefs, onToggleFavorite) {
   const cover = coverNode(work);
   cover.classList.add("has-flag");
   cover.append(el("span", { class: "kind-flag" }, kindLabel(work.kind)));
-  card.append(cover, el("span", { class: "w-title" }, work.title));
+  card.append(cover, el("span", { class: "w-title", lang: work.lang || undefined }, work.title));
   if (prefs?.view === "list") {
     const sub = work.progress
       ? `Ch. ${work.progress.chapterTitle || work.progress.chapterId}`
@@ -207,7 +208,7 @@ export function continueCard(work) {
   const body = el(
     "span",
     { class: "c-body" },
-    el("span", { class: "c-title" }, work.title),
+    el("span", { class: "c-title", lang: work.lang || undefined }, work.title),
     el("span", { class: "c-sub" }, p ? p.chapterTitle || t("home.continue") : t("home.start-reading")),
   );
   // `append(null)` would render the word "null"; the pill joins only when new

@@ -15,6 +15,10 @@ Open `http://localhost:4173` in a browser.
 ## Files
 
 - `index.html` — Semantic page markup, metadata, Open Graph tags, and content.
+- `privacy/index.html` — Static Privacy Policy page (`/privacy`).
+- `support/index.html` — Static Support and FAQ page (`/support`).
+- `terms/index.html` — Static Terms of Service page (`/terms`).
+- `og-image.png` — `1200×630` Open Graph / Twitter Card social preview image.
 - `styles.css` — Warm paper editorial styling sharing tokens with `src/ui/app.css`.
 - `script.js` — Minimal progressive enhancement (mobile nav, preview tabs, interactive version history switcher, reading surface/script specimen, copy button).
 - `favicon.svg` — Self-contained copy of `src/ui/favicon.svg`.
