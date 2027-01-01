@@ -141,6 +141,16 @@ python3 scripts/library_cli.py ingest --source ./canonical --out-dir ./out --db 
 # Preview rollback SQL. Supply --body-file with the selected text to rebuild search.
 python3 scripts/library_cli.py rollback --work my-novel --chapter 003-the-gate --version 1 --out-dir ./out
 
+# Local target (SQLite + media/ with .meta/ sidecars, no Wrangler needed)
+# --data-dir DIR uses <DIR>/serialstead.sqlite3 and <DIR>/media
+python3 scripts/library_cli.py bootstrap --raw-dir ./raw --stage-dir ./canonical --plan plan.json --apply --data-dir ./data
+python3 scripts/library_cli.py ingest --source ./canonical --out-dir ./out --data-dir ./data --r2-spillover
+python3 scripts/library_cli.py rollback --work my-novel --chapter 003-the-gate --version 1 --out-dir ./out --data-dir ./data --apply
+# Or pass --sqlite PATH and --media-dir DIR separately.
+# WAL-safe local backup/restore (verify SHA-256 manifest; --force overwrites a non-empty target)
+python3 scripts/library_cli.py export --mode local-backup --data-dir ./data --out-dir ./backup
+python3 scripts/library_cli.py export --mode local-restore --from-dir ./backup --data-dir ./restored-data
+
 # Backup / restore (add Access credentials, e.g. --access-jwt, as needed)
 python3 scripts/library_cli.py export --mode api --base-url https://lib.example.com --out-dir ./backup
 

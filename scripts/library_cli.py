@@ -9,8 +9,10 @@ Subcommands:
     export      back up content and/or state without git
     status      show local state, runs and pending batches
 
-Everything that writes to D1 goes through `wrangler d1 execute`, so no
-credentials are handled here. Content never goes through git.
+Cloudflare writes go through `wrangler d1 execute` / `wrangler r2 object put`
+so no credentials are handled here. Alternatively pass `--data-dir DIR` (or
+`--sqlite PATH [--media-dir DIR]`) to write directly to a local SQLite file and
+media directory without Wrangler. Content never goes through git.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from lib.crawlplan import discovery_from_plan, load_crawl_plan, render_plan  # n
 from lib import export as ex  # noqa: E402
 from lib import r2backup as rb2  # noqa: E402
 from lib import ingest as ing  # noqa: E402
+from lib import local_target as lt  # noqa: E402
 from lib import rollback as rb  # noqa: E402
 from lib.discovery import discover  # noqa: E402
 from lib.state import IngestState, default_state_path  # noqa: E402
@@ -117,6 +120,52 @@ def add_wrangler_args(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--config", metavar="PATH", help="Wrangler config for both D1 and R2")
     group.add_argument("--schema", metavar="PATH", default=str(DEFAULT_SCHEMA), help="schema.sql path (bootstrap)")
     group.add_argument("--verbose", "-v", action="store_true", help="echo wrangler commands")
+    local = parser.add_argument_group("Local target (no wrangler)")
+    local.add_argument("--sqlite", metavar="PATH", help="local SQLite database path (replaces Wrangler/D1)")
+    local.add_argument("--media-dir", metavar="DIR", help="local media directory (with --sqlite)")
+    local.add_argument(
+        "--data-dir",
+        metavar="DIR",
+        help=f"local data directory (<dir>/{lt.DATA_DB_NAME} + <dir>/{lt.DATA_MEDIA_NAME})",
+    )
+
+
+def has_local_target(args: argparse.Namespace) -> bool:
+    return bool(
+        getattr(args, "data_dir", None)
+        or getattr(args, "sqlite", None)
+        or getattr(args, "media_dir", None)
+    )
+
+
+def make_local_target(args: argparse.Namespace, state: IngestState, out: Out) -> lt.LocalTarget:
+    if getattr(args, "remote", False):
+        raise CliError(
+            "--remote cannot be combined with --sqlite/--media-dir/--data-dir",
+            hint="Local targets always use the local SQLite file; drop --remote.",
+        )
+    db_path, media_dir = lt.resolve_local_paths(
+        sqlite=getattr(args, "sqlite", None),
+        media_dir=getattr(args, "media_dir", None),
+        data_dir=getattr(args, "data_dir", None),
+    )
+    bucket = "local" if media_dir is not None else None
+    state.bind_target(json.dumps(["local", str(db_path), str(media_dir) if media_dir else None]))
+    out.info(
+        f"Target: local SQLite {db_path}, media {media_dir or 'disabled'}"
+    )
+    return lt.LocalTarget(
+        db_path,
+        media_dir,
+        bucket=bucket,
+        verbose=bool(getattr(args, "verbose", False)),
+    )
+
+
+def make_target(args: argparse.Namespace, state: IngestState, out: Out) -> Wrangler | lt.LocalTarget:
+    if has_local_target(args):
+        return make_local_target(args, state, out)
+    return make_wrangler(args, state, out)
 
 
 def make_wrangler(args: argparse.Namespace, state: IngestState, out: Out) -> Wrangler:
@@ -277,11 +326,14 @@ def cmd_bootstrap(args: argparse.Namespace, out: Out) -> int:
         return 0
 
     # ---- apply ----
-    if not args.db:
+    if not args.db and not has_local_target(args):
         state.close()
-        return fail("--db is required with --apply", "Example: --apply --db library [--remote]")
+        return fail(
+            "--db is required with --apply (or pass --data-dir/--sqlite for a local target)",
+            "Example: --apply --db library [--remote]  or  --apply --data-dir ./data",
+        )
 
-    wrangler = make_wrangler(args, state, out)
+    wrangler = make_target(args, state, out)
     out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (stage_dir / "_sql")
     if args.resume:
         latest = state.latest_resumable_run("bootstrap")
@@ -393,7 +445,8 @@ def cmd_ingest(args: argparse.Namespace, out: Out) -> int:
     except CliError as exc:
         return fail(str(exc), exc.hint)
     state = resolve_state(args)
-    wrangler = make_wrangler(args, state, out) if args.db else None
+    use_target = bool(args.db or has_local_target(args))
+    wrangler = make_target(args, state, out) if use_target else None
     r2_bucket = wrangler.bucket if wrangler else (
         args.r2_bucket or os.environ.get("LIBRARY_R2_BUCKET") or resolve_r2_bucket("MEDIA_BUCKET")
     )
@@ -412,7 +465,7 @@ def cmd_ingest(args: argparse.Namespace, out: Out) -> int:
             r2_bucket=r2_bucket,
             dry_run=args.dry_run,
             mark_applied=args.mark_applied,
-            sync_state=bool(args.db),
+            sync_state=use_target,
             progress=not args.quiet,
             clean=not args.no_clean,
             generated_covers=not args.no_generated_covers,
@@ -737,7 +790,7 @@ def cmd_rollback(args: argparse.Namespace, out: Out) -> int:
     if args.body_file:
         body_text = Path(args.body_file).expanduser().read_text(encoding="utf-8")
     try:
-        wrangler = make_wrangler(args, state, out) if args.apply else None
+        wrangler = make_target(args, state, out) if args.apply else None
         result = rb.plan_rollback(
             work_slug=args.work,
             chapter_slug=args.chapter,
@@ -786,8 +839,15 @@ def export_bucket(args: argparse.Namespace) -> tuple[Path | None, str | None]:
 
 
 def cmd_export(args: argparse.Namespace, out: Out) -> int:
-    out_dir = Path(args.out_dir).expanduser().resolve()
     mode = args.mode
+    if mode == "local-restore":
+        return _export_local_restore(args, out)
+    if not args.out_dir:
+        return fail(f"--out-dir is required for --mode {mode}")
+    out_dir = Path(args.out_dir).expanduser().resolve()
+
+    if mode == "local-backup":
+        return _export_local_backup(args, out, out_dir)
 
     if mode == "r2-verify":
         try:
@@ -931,6 +991,66 @@ def cmd_export(args: argparse.Namespace, out: Out) -> int:
         return _export_r2(args, out, out_dir)
 
     return fail(f"unknown export mode: {mode}")
+
+
+def _export_local_paths(args: argparse.Namespace, *, require_media: bool) -> tuple[Path, Path | None]:
+    sqlite_path, media_dir = lt.resolve_local_paths(
+        sqlite=args.sqlite,
+        media_dir=args.media_dir,
+        data_dir=args.data_dir,
+    )
+    if require_media and media_dir is None:
+        raise CliError(
+            "local backup/restore needs a media directory",
+            hint="Pass --data-dir DIR, or --sqlite PATH --media-dir DIR.",
+        )
+    return sqlite_path, media_dir
+
+
+def _export_local_backup(args: argparse.Namespace, out: Out, out_dir: Path) -> int:
+    try:
+        sqlite_path, media_dir = _export_local_paths(args, require_media=False)
+        result = lt.backup_local(sqlite_path, media_dir, out_dir, force=bool(args.force))
+    except CliError as exc:
+        return fail(str(exc), exc.hint, exc.exit_code)
+    out.info(f"Local backup → {result['out_dir']}")
+    out.info(f"  database: {result['database']}")
+    out.info(f"  files: {result['files']} ({human_bytes(result['bytes'])})")
+    out.info(f"  media files: {result['media_files']}")
+    out.info(f"  manifest: {result['manifest']}")
+    if args.json:
+        out.data(result)
+    return 0
+
+
+def _export_local_restore(args: argparse.Namespace, out: Out) -> int:
+    if not args.from_dir:
+        return fail("--from-dir is required for --mode local-restore", "Example: --mode local-restore --from-dir ./backup --data-dir ./data")
+    try:
+        from_dir = Path(args.from_dir).expanduser().resolve()
+        if (
+            args.data_dir
+            and not args.sqlite
+            and not args.media_dir
+        ):
+            result = lt.restore_local_dir(
+                from_dir, Path(args.data_dir).expanduser().resolve(), force=bool(args.force)
+            )
+        else:
+            sqlite_path, media_dir = _export_local_paths(args, require_media=True)
+            assert media_dir is not None
+            result = lt.restore_local_paths(
+                from_dir, sqlite_path, media_dir, force=bool(args.force)
+            )
+    except CliError as exc:
+        return fail(str(exc), exc.hint, exc.exit_code)
+    out.info(f"Restored local backup → {result['data_dir']}")
+    out.info(f"  from: {result['from_dir']}")
+    out.info(f"  files: {result['files']}")
+    out.info(f"  media files: {result['media_files']}")
+    if args.json:
+        out.data(result)
+    return 0
 
 
 def _export_r2(args: argparse.Namespace, out: Out, out_dir: Path) -> int:
@@ -1077,7 +1197,10 @@ def build_parser() -> argparse.ArgumentParser:
             "  library_cli.py crawl --url https://site.test/articles/9 --single --stage-dir ./stage\n"
             "  library_cli.py crawl --url https://site.test/books/123 --stage-dir ./stage\n"
             "  library_cli.py rollback --work my-novel --chapter 003-the-gate --version 1 --out-dir ./out\n"
+            "  library_cli.py ingest --source ./library --out-dir ./out --data-dir ./data --r2-spillover\n"
             "  library_cli.py export --mode api --base-url https://lib.example.com --out-dir ./backup\n"
+            "  library_cli.py export --mode local-backup --data-dir ./data --out-dir ./backup\n"
+            "  library_cli.py export --mode local-restore --from-dir ./backup --data-dir ./data\n"
             "  library_cli.py status\n"
         ),
     )
@@ -1202,10 +1325,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("export", parents=[common], help="back up content and state without git")
     p.add_argument(
         "--mode",
-        choices=["api", "d1-workflow", "sql-parse", "r2", "r2-verify", "r2-restore"],
+        choices=[
+            "api", "d1-workflow", "sql-parse", "r2", "r2-verify", "r2-restore",
+            "local-backup", "local-restore",
+        ],
         default="api",
     )
-    p.add_argument("--out-dir", required=True, metavar="DIR")
+    p.add_argument("--out-dir", metavar="DIR", help="backup/output directory (all modes except local-restore)")
+    p.add_argument("--from-dir", metavar="DIR", help="local backup directory to restore (mode=local-restore)")
     p.add_argument("--base-url", metavar="URL", help="Worker base URL (mode=api)")
     p.add_argument("--access-jwt", metavar="TOKEN", help="Cf-Access-Jwt-Assertion value (mode=api)")
     p.add_argument("--cf-cookie", metavar="COOKIE", help="Cloudflare Access cookie header (mode=api)")
@@ -1225,7 +1352,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--r2-secret-key", metavar="SECRET", help="R2 secret access key (or R2_SECRET_ACCESS_KEY)")
     p.add_argument("--source", metavar="DIR", help="canonical tree for local media discovery (mode=r2)")
     p.add_argument("--local", action="store_true", help="use local Wrangler storage instead of remote R2")
-    p.add_argument("--force", action="store_true", help="re-download objects even if the local copy matches")
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite a non-empty backup/restore target (or re-download matching R2 objects)",
+    )
     add_wrangler_args(p)
 
     # status
