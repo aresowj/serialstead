@@ -381,7 +381,7 @@ export class FsR2Adapter {
       httpEtag: etag,
       uploaded: info.mtime,
       httpMetadata: { contentType },
-      body: Readable.toWeb(Readable.from([Buffer.from(bytes)])) as ReadableStream<Uint8Array>,
+      body: Readable.toWeb(Readable.from([Buffer.from(bytes)])) as unknown as ReadableStream<Uint8Array>,
       writeHttpMetadata(headers: Headers): void {
         headers.set("Content-Type", contentType);
       },
