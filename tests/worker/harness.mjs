@@ -1,7 +1,9 @@
 /** Shared Miniflare harness for Worker integration tests. */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
-import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { Miniflare } from "miniflare";
@@ -184,7 +186,183 @@ export function publicAsset(request) {
 }
 
 /**
+ * Bundle the Worker for the local Node backend, exposing the Access JWKS cache
+ * reset so each adapter-backed worker starts from the same clean state as a
+ * fresh Miniflare isolate.
+ */
+let localWorkerScriptPromise = null;
+let localWorkerImportSeq = 0;
+function localWorkerScript() {
+  if (!localWorkerScriptPromise) {
+    localWorkerScriptPromise = build({
+      stdin: {
+        resolveDir: ROOT,
+        sourcefile: "local-worker-entry.mjs",
+        loader: "js",
+        contents: `
+import app from "./src/worker/index.ts";
+export default app;
+`,
+      },
+      bundle: true,
+      format: "esm",
+      platform: "neutral",
+      target: "es2022",
+      write: false,
+      conditions: ["workerd", "worker", "browser"],
+      logLevel: "silent",
+    }).then((result) => Buffer.from(result.outputFiles[0].text).toString("base64"));
+  }
+  return localWorkerScriptPromise;
+}
+
+/**
+ * Like Miniflare, give each local worker its own module instance so module
+ * state (Access JWKS cache, fetch rate-limit counters) does not leak between
+ * tests. The URL fragment makes Node treat each data URL as a distinct module.
+ */
+async function localWorkerModule() {
+  const encoded = await localWorkerScript();
+  localWorkerImportSeq += 1;
+  return import(`data:text/javascript;base64,${encoded}#local-${localWorkerImportSeq}`);
+}
+
+/** Per-request outbound fetch routing for the local backend. */
+const outboundContext = new AsyncLocalStorage();
+let originalFetch = null;
+let fetchPatched = false;
+
+function patchGlobalFetch() {
+  if (fetchPatched) return;
+  fetchPatched = true;
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = function patchedFetch(input, init) {
+    const handler = outboundContext.getStore();
+    if (typeof handler === "function") return handler(input, init);
+    return originalFetch.call(globalThis, input, init);
+  };
+}
+
+function buildLocalAi(spec, aiCalls) {
+  return {
+    async run(model, input) {
+      let logged = input;
+      if (input && input.multipart && input.multipart.body) {
+        const form = await new Response(input.multipart.body, {
+          headers: { "content-type": input.multipart.contentType },
+        }).formData();
+        const fields = {};
+        for (const [key, value] of form.entries()) {
+          // Node's multipart parser normalizes field newlines to CRLF;
+          // workerd's binding preserves the submitted prompt as written.
+          fields[key] = typeof value === "string" ? value.replace(/\r\n/g, "\n") : value;
+        }
+        logged = { multipart: { fields } };
+      }
+      aiCalls.push({ model, input: logged });
+      if (spec && spec.error) throw new Error(spec.error);
+      return spec ? spec.response : undefined;
+    },
+  };
+}
+
+/**
+ * Local Node backend: bundled Worker + node:sqlite D1 adapter + filesystem R2
+ * adapter + FsAssetsAdapter, with AI left unbound unless a stub is requested.
+ */
+async function createLocalWorker(opts) {
+  const [{ D1Adapter }, { FsR2Adapter }, { FsAssetsAdapter }, workerModule] = await Promise.all([
+    import("../../src/local/d1.ts"),
+    import("../../src/local/r2.ts"),
+    import("../../src/local/assets.ts"),
+    localWorkerModule(),
+  ]);
+  patchGlobalFetch();
+
+  const dir = mkdtempSync(path.join(tmpdir(), "serialstead-worker-"));
+  const db = new D1Adapter(path.join(dir, "library.sqlite3"));
+  await applySchema(db);
+  const r2 = opts.noR2 ? null : new FsR2Adapter(path.join(dir, "media"));
+  const assets = new FsAssetsAdapter(path.join(ROOT, "public"));
+
+  const aiCalls = [];
+  const bindings = {
+    APP_NAME: "Test Library",
+    APP_SHORT_NAME: "Test",
+    DEV_BYPASS_ACCESS: opts.devBypass === false ? "false" : "true",
+    CLI_TOKEN: opts.cliToken ?? "",
+    ...(opts.bindings ?? {}),
+  };
+  if (opts.accessTeam) {
+    bindings.ACCESS_TEAM_DOMAIN = opts.accessTeam;
+    bindings.ACCESS_AUD = opts.accessAud ?? "test-aud";
+    bindings.DEV_BYPASS_ACCESS = "false";
+  }
+  const env = {
+    ...bindings,
+    DB: db,
+    ASSETS: assets,
+    MEDIA_BUCKET: r2 ?? undefined,
+    AI: opts.ai ? buildLocalAi(opts.ai, aiCalls) : undefined,
+  };
+
+  let outboundHandler = null;
+  if (opts.fetchMock) {
+    const { fetch: undiciFetch } = await import("undici");
+    outboundHandler = (input, init) => {
+      const target = input instanceof Request ? input : String(input);
+      return undiciFetch(target, { ...init, dispatcher: opts.fetchMock });
+    };
+  } else if (opts.jwksHandler) {
+    outboundHandler = (input, init) => {
+      const request = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(request.url);
+      if (url.pathname === "/cdn-cgi/access/certs") return opts.jwksHandler(request);
+      return new Response("not found", { status: 404 });
+    };
+  }
+
+  const pending = new Set();
+  const ctx = {
+    waitUntil(promise) {
+      const tracked = Promise.resolve(promise);
+      pending.add(tracked);
+      tracked.then(
+        () => pending.delete(tracked),
+        () => pending.delete(tracked),
+      );
+    },
+    passThroughOnException() {},
+  };
+  const app = workerModule.default;
+
+  return {
+    mf: null,
+    db,
+    r2,
+    aiCalls,
+    fetch: (pathOrUrl, init) => {
+      const url = String(pathOrUrl).startsWith("http")
+        ? String(pathOrUrl)
+        : `https://library.test${String(pathOrUrl)}`;
+      const request = new Request(url, init);
+      return outboundContext.run(outboundHandler, () => app.fetch(request, env, ctx));
+    },
+    dispose: async () => {
+      await Promise.allSettled([...pending]);
+      try {
+        db.checkpointAndClose();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+/**
  * Create a Miniflare instance with D1 + R2 + a fake Assets binding.
+ * Set `WORKER_BACKEND=local` to run the same suite against the local Node
+ * adapters instead of Miniflare.
  * @param {object} opts
  * @param {string} [opts.accessTeam]  team domain (without scheme); omit for dev bypass
  * @param {string} [opts.accessAud]
@@ -198,6 +376,10 @@ export function publicAsset(request) {
  * @param {object} [opts.bindings]
  */
 export async function createWorker(opts = {}) {
+  const backend = opts.backend ?? process.env.WORKER_BACKEND ?? "miniflare";
+  if (backend === "local") return createLocalWorker(opts);
+  if (backend !== "miniflare") throw new Error(`Unknown WORKER_BACKEND: ${backend}`);
+
   const script = opts.ai ? await bundleWorkerWithAiStub() : await bundleWorker();
   const aiCalls = [];
   const bindings = {
