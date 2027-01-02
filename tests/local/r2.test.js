@@ -141,6 +141,7 @@ test("invalid keys are rejected for get, put, head, and delete", async (t) => {
     "covers/../../escalate",
     ".meta",
     ".meta/secret.json",
+    ".META/secret.json",
     "a\\b",
     "a\0b",
     "a//b",
@@ -201,6 +202,11 @@ test("a metadata commit failure leaves the previous payload intact", async (t) =
   mkdirSync(metaPath);
   await assert.rejects(r2.put("covers/keep.svg", "<svg>new</svg>", { httpMetadata: { contentType: "image/svg+xml" } }));
   assert.equal(readFileSync(path.join(root, "covers/keep.svg"), "utf8"), "<svg>old</svg>");
+  const degraded = await r2.get("covers/keep.svg");
+  assert.ok(degraded, "unreadable sidecar degrades to extension fallback");
+  const degradedHeaders = new Headers();
+  degraded.writeHttpMetadata(degradedHeaders);
+  assert.equal(degradedHeaders.get("Content-Type"), "image/svg+xml");
   assert.deepEqual(
     walkFiles(root).filter((file) => path.basename(file).startsWith(".tmp-")),
     [],

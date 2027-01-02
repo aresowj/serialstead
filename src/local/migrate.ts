@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 
@@ -9,7 +11,9 @@ import { backup, DatabaseSync } from "node:sqlite";
  * name in Wrangler's `d1_migrations` table so an externally migrated database
  * stays interoperable. Each migration runs in its own transaction. When an
  * existing database has pending migrations, a WAL-safe snapshot named
- * `<dbPath>.pre-migration-<timestamp>.bak` is written first.
+ * `<dbPath>.pre-migration-<timestamp>-<pid>-<nonce>.bak` is written first.
+ * A lock file serializes concurrent process startups so only the process that
+ * applies migrations writes a backup.
  */
 
 const MIGRATIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS d1_migrations (
@@ -40,21 +44,63 @@ function stripForeignKeysPragma(sql: string): string {
   return sql.replace(/^\s*PRAGMA\s+foreign_keys\s*=\s*(?:ON|OFF|TRUE|FALSE|1|0)\s*;\s*$/gim, "");
 }
 
+async function acquireMigrationLock(lockPath: string): Promise<() => Promise<void>> {
+  const deadline = Date.now() + 120_000;
+  for (;;) {
+    try {
+      const handle = await open(lockPath, "wx", 0o600);
+      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+      await handle.close();
+      return async () => {
+        await unlink(lockPath).catch(() => {});
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      try {
+        const info = JSON.parse(await readFile(lockPath, "utf8")) as { pid?: unknown; createdAt?: unknown };
+        const pid = typeof info.pid === "number" && info.pid > 0 ? info.pid : null;
+        const age = Date.now() - Number(info.createdAt ?? 0);
+        let alive = true;
+        if (pid !== null && pid !== process.pid) {
+          try {
+            process.kill(pid, 0);
+          } catch (killErr) {
+            if ((killErr as NodeJS.ErrnoException).code === "ESRCH") alive = false;
+          }
+        }
+        if (!alive || age > 10 * 60 * 1000) {
+          await unlink(lockPath).catch(() => {});
+          continue;
+        }
+      } catch (readErr) {
+        if ((readErr as NodeJS.ErrnoException).code === "ENOENT") continue;
+      }
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for migration lock: ${lockPath}`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+}
+
 export async function migrateDatabase(dbPath: string, options: MigrateOptions = {}): Promise<MigrateResult> {
   const migrationsDir = path.resolve(options.migrationsDir ?? path.resolve(process.cwd(), "migrations"));
   const files = listMigrationFiles(migrationsDir);
-  const existedBefore = existsSync(dbPath);
-  if (dbPath !== ":memory:") {
-    mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  const isMemory = dbPath === ":memory:";
+  const resolvedDbPath = isMemory ? dbPath : path.resolve(dbPath);
+  if (!isMemory) {
+    mkdirSync(path.dirname(resolvedDbPath), { recursive: true });
   }
-
-  const db = new DatabaseSync(dbPath);
+  const releaseLock = isMemory
+    ? async () => {}
+    : await acquireMigrationLock(`${resolvedDbPath}.migration.lock`);
+  let db: DatabaseSync | null = null;
   let backupPath: string | null = null;
   try {
+    const existedBefore = !isMemory && existsSync(resolvedDbPath);
+    db = new DatabaseSync(resolvedDbPath);
+    db.exec("PRAGMA busy_timeout = 5000");
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA synchronous = NORMAL");
     db.exec("PRAGMA foreign_keys = ON");
-    db.exec("PRAGMA busy_timeout = 5000");
 
     const migrationTableExists = Boolean(
       db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'").get(),
@@ -67,17 +113,12 @@ export async function migrateDatabase(dbPath: string, options: MigrateOptions = 
     const pending = files.filter((name) => !alreadyApplied.has(name));
 
     // Snapshot an existing database before changing anything, including the
-    // d1_migrations table itself. The backup API reads through WAL safely; the
-    // checkpoint keeps the file self-contained for anyone inspecting it.
+    // d1_migrations table itself. The lock serializes concurrent startups, so
+    // only the process applying pending migrations creates a backup.
     if (pending.length > 0 && existedBefore) {
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      let candidate = `${dbPath}.pre-migration-${stamp}.bak`;
-      let suffix = 1;
-      while (existsSync(candidate)) {
-        candidate = `${dbPath}.pre-migration-${stamp}-${suffix++}.bak`;
-      }
-      backupPath = candidate;
+      backupPath = `${resolvedDbPath}.pre-migration-${stamp}-${process.pid}-${randomUUID().slice(0, 8)}.bak`;
       await backup(db, backupPath);
     }
 
@@ -88,8 +129,6 @@ export async function migrateDatabase(dbPath: string, options: MigrateOptions = 
       const sql = stripForeignKeysPragma(readFileSync(path.join(migrationsDir, name), "utf8"));
       db.exec("BEGIN IMMEDIATE");
       try {
-        // Another process may have applied this migration while we waited for
-        // the write lock (or between backups); re-check inside the transaction.
         const already = db.prepare("SELECT 1 AS applied FROM d1_migrations WHERE name = ?").get(name);
         if (already) {
           db.exec("COMMIT");
@@ -115,11 +154,14 @@ export async function migrateDatabase(dbPath: string, options: MigrateOptions = 
 
     return { applied, backupPath };
   } finally {
-    try {
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    } catch {
-      // The database may already be unusable after a failed migration.
+    if (db) {
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      } catch {
+        // The database may already be unusable after a failed migration.
+      }
+      db.close();
     }
-    db.close();
+    await releaseLock();
   }
 }

@@ -191,12 +191,20 @@ test("concurrent startup migration does not apply a pending migration twice", as
   );
   partial.close();
 
-  const [first, second] = await Promise.all([
+  const results = await Promise.all([
     migrateDatabase(dbPath, { migrationsDir: MIGRATIONS_DIR }),
     migrateDatabase(dbPath, { migrationsDir: MIGRATIONS_DIR }),
   ]);
-  const applied = [...first.applied, ...second.applied].sort();
-  assert.deepEqual(applied, MIGRATION_NAMES.slice(1));
+  const appliers = results.filter((result) => result.applied.length > 0);
+  const waiters = results.filter((result) => result.applied.length === 0);
+  assert.equal(appliers.length, 1, "exactly one process applies pending migrations");
+  assert.deepEqual(appliers[0].applied, MIGRATION_NAMES.slice(1));
+  assert.ok(appliers[0].backupPath, "the applying process takes the backup");
+  assert.equal(waiters[0].backupPath, null, "the waiting process takes no spurious backup");
+  assert.deepEqual(
+    readdirSync(dir).filter((name) => name.endsWith(".bak")),
+    [path.basename(appliers[0].backupPath)],
+  );
 
   const check = new DatabaseSync(dbPath);
   assert.equal(check.prepare("SELECT COUNT(*) AS n FROM d1_migrations").get().n, MIGRATION_NAMES.length);

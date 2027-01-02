@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync } from "node:fs";
-import { link, lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
+import { constants, mkdirSync, realpathSync } from "node:fs";
+import { copyFile, link, lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 
@@ -96,11 +96,19 @@ export function validateR2Key(key: string): void {
       throw new Error("Invalid media key: bad path segment");
     }
   }
-  if (segments[0] === ".meta") throw new Error("Invalid media key: reserved .meta prefix");
+  if (segments[0].toLowerCase() === ".meta") throw new Error("Invalid media key: reserved .meta prefix");
 }
 
 function isNotFound(err: unknown): boolean {
   return Boolean(err && typeof err === "object" && "code" in err && (err as { code?: string }).code === "ENOENT");
+}
+
+function errorCode(err: unknown): string | undefined {
+  return err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : undefined;
+}
+
+function isUnreadable(err: unknown): boolean {
+  return ["EISDIR", "EACCES", "EPERM", "ENOTDIR"].includes(errorCode(err) ?? "");
 }
 
 function isWithin(root: string, target: string): boolean {
@@ -174,7 +182,9 @@ async function writeTempFile(dir: string, data: Uint8Array | string): Promise<st
   }
 }
 
-/** Hard-link an existing file to a rollback temp path; null when absent. */
+const LINK_FALLBACK_CODES = new Set(["EPERM", "EACCES", "EOPNOTSUPP", "ENOTSUP", "EXDEV"]);
+
+/** Hard-link or copy an existing file to a rollback temp path; null when absent. */
 async function backupExisting(target: string): Promise<string | null> {
   const backup = path.join(path.dirname(target), `.tmp-bak-${randomUUID()}`);
   try {
@@ -182,7 +192,16 @@ async function backupExisting(target: string): Promise<string | null> {
     return backup;
   } catch (err) {
     if (isNotFound(err)) return null;
-    throw err;
+    const code = errorCode(err);
+    if (!code || !LINK_FALLBACK_CODES.has(code)) throw err;
+    try {
+      await copyFile(target, backup, constants.COPYFILE_EXCL);
+      return backup;
+    } catch (copyErr) {
+      if (isNotFound(copyErr)) return null;
+      await unlink(backup).catch(() => {});
+      throw copyErr;
+    }
   }
 }
 
@@ -301,7 +320,7 @@ export class FsR2Adapter {
     try {
       realMeta = await realpath(meta);
     } catch (err) {
-      if (isNotFound(err)) return null;
+      if (isNotFound(err) || isUnreadable(err)) return null;
       throw err;
     }
     if (!isWithin(this.root, realMeta)) return null;
@@ -313,7 +332,7 @@ export class FsR2Adapter {
       if (typeof parsed.etag === "string") out.etag = parsed.etag;
       return out;
     } catch (err) {
-      if (isNotFound(err) || err instanceof SyntaxError) return null;
+      if (isNotFound(err) || isUnreadable(err) || err instanceof SyntaxError) return null;
       throw err;
     }
   }

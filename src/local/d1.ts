@@ -127,11 +127,11 @@ export class D1Adapter {
       mkdirSync(dir, { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
+    const timeout = Math.max(0, Math.trunc(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS));
+    this.db.exec(`PRAGMA busy_timeout = ${timeout}`);
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
     this.db.exec("PRAGMA foreign_keys = ON");
-    const timeout = Math.max(0, Math.trunc(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS));
-    this.db.exec(`PRAGMA busy_timeout = ${timeout}`);
   }
 
   prepare(sql: string): D1Statement {
