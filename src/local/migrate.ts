@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { open, readFile, unlink } from "node:fs/promises";
+import { open, readFile, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 
@@ -44,38 +44,89 @@ function stripForeignKeysPragma(sql: string): string {
   return sql.replace(/^\s*PRAGMA\s+foreign_keys\s*=\s*(?:ON|OFF|TRUE|FALSE|1|0)\s*;\s*$/gim, "");
 }
 
+async function rescueStaleLock(lockPath: string): Promise<void> {
+  const stalePath = `${lockPath}.stale-${randomUUID()}`;
+  try {
+    await rename(lockPath, stalePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  await unlink(stalePath).catch(() => {});
+}
+
 async function acquireMigrationLock(lockPath: string): Promise<() => Promise<void>> {
   const deadline = Date.now() + 120_000;
+  const nonce = randomUUID();
   for (;;) {
     try {
       const handle = await open(lockPath, "wx", 0o600);
-      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
-      await handle.close();
+      try {
+        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now(), nonce }));
+        await handle.close();
+      } catch (err) {
+        await handle.close().catch(() => {});
+        await unlink(lockPath).catch(() => {});
+        throw err;
+      }
       return async () => {
+        try {
+          const info = JSON.parse(await readFile(lockPath, "utf8")) as { nonce?: unknown };
+          if (info.nonce !== nonce) return;
+        } catch {
+          // Missing, corrupt, or unreadable lockfiles are not provably ours.
+          return;
+        }
         await unlink(lockPath).catch(() => {});
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for migration lock: ${lockPath}`);
+      }
+      let info: { pid?: unknown } | null = null;
       try {
-        const info = JSON.parse(await readFile(lockPath, "utf8")) as { pid?: unknown; createdAt?: unknown };
-        const pid = typeof info.pid === "number" && info.pid > 0 ? info.pid : null;
-        const age = Date.now() - Number(info.createdAt ?? 0);
-        let alive = true;
-        if (pid !== null && pid !== process.pid) {
-          try {
-            process.kill(pid, 0);
-          } catch (killErr) {
-            if ((killErr as NodeJS.ErrnoException).code === "ESRCH") alive = false;
-          }
-        }
-        if (!alive || age > 10 * 60 * 1000) {
-          await unlink(lockPath).catch(() => {});
-          continue;
+        const raw = await readFile(lockPath, "utf8");
+        try {
+          info = JSON.parse(raw) as { pid?: unknown };
+        } catch {
+          info = null;
         }
       } catch (readErr) {
         if ((readErr as NodeJS.ErrnoException).code === "ENOENT") continue;
+        info = null;
       }
-      if (Date.now() > deadline) throw new Error(`Timed out waiting for migration lock: ${lockPath}`);
+      if (info === null) {
+        try {
+          const st = await stat(lockPath);
+          if (Date.now() - st.mtimeMs > 5000) {
+            await rescueStaleLock(lockPath);
+            continue;
+          }
+        } catch (statErr) {
+          if ((statErr as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw statErr;
+        }
+      } else {
+        const pid = typeof info.pid === "number" && info.pid > 0 ? info.pid : null;
+        let alive = false;
+        if (pid !== null) {
+          if (pid === process.pid) {
+            alive = true;
+          } else {
+            try {
+              process.kill(pid, 0);
+              alive = true;
+            } catch (killErr) {
+              alive = (killErr as NodeJS.ErrnoException).code !== "ESRCH";
+            }
+          }
+        }
+        if (!alive) {
+          await rescueStaleLock(lockPath);
+          continue;
+        }
+      }
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
@@ -154,14 +205,17 @@ export async function migrateDatabase(dbPath: string, options: MigrateOptions = 
 
     return { applied, backupPath };
   } finally {
-    if (db) {
-      try {
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      } catch {
-        // The database may already be unusable after a failed migration.
+    try {
+      if (db) {
+        try {
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        } catch {
+          // The database may already be unusable after a failed migration.
+        }
+        db.close();
       }
-      db.close();
+    } finally {
+      await releaseLock();
     }
-    await releaseLock();
   }
 }

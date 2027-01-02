@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -209,4 +209,22 @@ test("concurrent startup migration does not apply a pending migration twice", as
   const check = new DatabaseSync(dbPath);
   assert.equal(check.prepare("SELECT COUNT(*) AS n FROM d1_migrations").get().n, MIGRATION_NAMES.length);
   check.close();
+});
+
+test("recovers from a corrupt stale migration lockfile", async (t) => {
+  const dir = tempDir(t);
+  const dbPath = path.join(dir, "library.sqlite3");
+  const lockPath = `${dbPath}.migration.lock`;
+  writeFileSync(lockPath, '{"pid":');
+  const old = new Date(Date.now() - 10_000);
+  utimesSync(lockPath, old, old);
+
+  const result = await migrateDatabase(dbPath, { migrationsDir: MIGRATIONS_DIR });
+  assert.deepEqual(result.applied, MIGRATION_NAMES);
+  assert.equal(existsSync(lockPath), false, "stale lock rescued and released");
+  assert.deepEqual(
+    readdirSync(dir).filter((name) => name.includes(".stale-")),
+    [],
+    "rescued lock copy is removed",
+  );
 });
