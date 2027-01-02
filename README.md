@@ -120,6 +120,13 @@ applying, Cloudflare Access and D1/R2 creation, custom-domain routing,
 follow-cron, backups, and deployment — is in
 [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
+**Want to self-host without Cloudflare?** Serialstead runs 100% locally on a
+single Node.js 24 process (built-in SQLite + filesystem media), distributed as
+a multi-arch Docker image on GHCR with a `docker-compose.yml`. See
+[docs/SELF_HOSTING.md](docs/SELF_HOSTING.md) for Docker Compose, bare-metal
+`npm run serve`, environment variables, reverse-proxy/Tailscale exposure, CLI
+usage, and WAL-safe local backup/restore.
+
 ## Command reference (short form)
 
 All CLI commands accept `--json` for machine-readable output and

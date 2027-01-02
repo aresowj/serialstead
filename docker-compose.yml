@@ -1,0 +1,62 @@
+# Serialstead self-hosted Docker Compose stack.
+#
+# Quick start:
+#   docker compose pull && docker compose up -d   # published GHCR image
+#   docker compose up -d --build                  # build from this checkout
+#
+# Data persists in ./data on the host (serialstead.sqlite3 + media/). The port
+# is published to 127.0.0.1 only, so nothing is reachable from other hosts
+# unless you put an authenticating reverse proxy in front of it (see below).
+services:
+  serialstead:
+    image: ghcr.io/aresowj/serialstead:latest
+    build: .
+    container_name: serialstead
+    restart: unless-stopped
+    ports:
+      # Loopback-only on the host, even though the server listens on 0.0.0.0
+      # inside the container. Do not change to 0.0.0.0:8787 unless an
+      # authenticating proxy or AUTH_MODE=access protects it.
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./data:/data
+    environment:
+      # Defaults baked into the image, shown here for clarity.
+      HOST: 0.0.0.0
+      PORT: "8787"
+      DATA_DIR: /data
+      # none = no application auth (rely on loopback/reverse-proxy boundary);
+      # access = verify Cloudflare Access JWTs (needs ACCESS_TEAM_DOMAIN/AUD).
+      AUTH_MODE: ${AUTH_MODE:-none}
+      # The server refuses an unauthenticated non-loopback bind unless this is
+      # explicitly set; the container must listen on 0.0.0.0 to be reachable.
+      ALLOW_UNAUTHENTICATED_BIND: ${ALLOW_UNAUTHENTICATED_BIND:-true}
+      # Optional settings (uncomment as needed):
+      # APP_NAME: "My Library"
+      # APP_SHORT_NAME: "Library"
+      # FOLLOW_INTERVAL_HOURS: "0"    # 0 disables follow-cron; e.g. "6" for 6h
+      # CLI_TOKEN: "replace-with-a-long-random-token"
+      # ACCESS_TEAM_DOMAIN: "myteam.cloudflareaccess.com"  # AUTH_MODE=access
+      # ACCESS_AUD: "your-64-character-aud-tag"            # AUTH_MODE=access
+
+# ---- Reverse-proxy exposure (optional) -------------------------------------
+# Keep the published port on 127.0.0.1 and let a host-level proxy terminate
+# TLS and enforce authentication.
+#
+# Caddy (Caddyfile):
+#   library.example.com {
+#     reverse_proxy 127.0.0.1:8787
+#     # Add forward_auth to Authelia/authentik, or basic_auth, before exposing.
+#   }
+#
+# Traefik: route the hostname to http://127.0.0.1:8787 with TLS and a
+#   forwardAuth middleware (for example Authelia or authentik).
+#
+# Tailscale (private tailnet only, no public exposure):
+#   tailscale serve --bg http://127.0.0.1:8787
+#   # Tailscale Funnel (public internet) must sit behind an auth layer.
+#
+# Cloudflare Tunnel + Access:
+#   Set AUTH_MODE=access with ACCESS_TEAM_DOMAIN and ACCESS_AUD, point the
+#   tunnel ingress at http://127.0.0.1:8787, and protect the hostname with a
+#   Cloudflare Access application. The server verifies the Access JWT itself.
