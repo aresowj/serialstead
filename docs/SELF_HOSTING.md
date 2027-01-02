@@ -12,6 +12,16 @@ Access deployment path remains supported; see
 The published image is `ghcr.io/aresowj/serialstead` (multi-arch
 `linux/amd64` + `linux/arm64`).
 
+The container runs as the unprivileged `node` user (uid 1000), so create the
+host data directory owned by uid 1000 **before** the first start. Otherwise
+Docker Engine on Linux creates `./data` as `root:root` and the container cannot
+write to it:
+
+```bash
+mkdir -p ./data && sudo chown 1000:1000 ./data
+# or: sudo install -d -o 1000 -g 1000 ./data
+```
+
 ```bash
 # Option A: use the published GHCR image
 docker compose pull && docker compose up -d
@@ -35,13 +45,6 @@ Open <http://127.0.0.1:8787>. By default:
   content-type/ETag sidecars).
 - `AUTH_MODE=none` (the loopback binding is the boundary) and the follow-cron
   is disabled (`FOLLOW_INTERVAL_HOURS=0`).
-
-The container runs as the unprivileged `node` user (uid 1000). If Docker
-created `./data` as root, make it writable before first start:
-
-```bash
-sudo chown -R 1000:1000 ./data
-```
 
 Check health:
 

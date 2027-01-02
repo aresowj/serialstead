@@ -6,9 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -132,22 +130,24 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           notes="$(mktemp)"
-          cat > "${notes}" <<EOF
-          ## Self-hosted container image
-
-          \`\`\`bash
-          docker pull ${IMAGE_NAME}:${version}
-          # or track the latest release:
-          docker pull ${IMAGE_NAME}:latest
-          \`\`\`
-
-          - Image: \`${IMAGE_NAME}:${version}\`
-          - Digest: \`${IMAGE_DIGEST}\`
-          - Platforms: \`linux/amd64\`, \`linux/arm64\`
-          - Self-hosting guide: \`docs/SELF_HOSTING.md\`
-
-          Start with \`docker-compose.yml\` or run bare-metal on Node.js 24 with \`npm run serve\`.
-          EOF
+          {
+            echo "## Self-hosted container image"
+            echo
+            echo '```bash'
+            echo "docker pull ${IMAGE_NAME}:${version}"
+            if [[ "${TAG}" != *-* ]]; then
+              echo "# or track the latest release:"
+              echo "docker pull ${IMAGE_NAME}:latest"
+            fi
+            echo '```'
+            echo
+            echo "- Image: \`${IMAGE_NAME}:${version}\`"
+            echo "- Digest: \`${IMAGE_DIGEST}\`"
+            echo "- Platforms: \`linux/amd64\`, \`linux/arm64\`"
+            echo "- Self-hosting guide: \`docs/SELF_HOSTING.md\`"
+            echo
+            echo "Start with \`docker-compose.yml\` or run bare-metal on Node.js 24 with \`npm run serve\`."
+          } > "${notes}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" --notes-file "${notes}"
           else
