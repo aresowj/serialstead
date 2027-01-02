@@ -64,7 +64,12 @@ export class FsAssetsAdapter {
   }
 
   private async realRoot(): Promise<string> {
-    if (!this.realRootPromise) this.realRootPromise = realpath(this.root);
+    if (!this.realRootPromise) {
+      this.realRootPromise = realpath(this.root).catch((err) => {
+        this.realRootPromise = null;
+        throw err;
+      });
+    }
     return this.realRootPromise;
   }
 

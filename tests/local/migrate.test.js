@@ -175,3 +175,30 @@ test("a failing migration rolls back its transaction and is not recorded", async
   );
   db.close();
 });
+
+test("concurrent startup migration does not apply a pending migration twice", async (t) => {
+  const dir = tempDir(t);
+  const dbPath = path.join(dir, "library.sqlite3");
+  const partial = new DatabaseSync(dbPath);
+  partial.exec("PRAGMA journal_mode = WAL");
+  partial.exec(readFileSync(path.join(MIGRATIONS_DIR, "0001_schema.sql"), "utf8"));
+  partial.exec(
+    `CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, applied_at TEXT NOT NULL)`,
+  );
+  partial.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)").run(
+    "0001_schema.sql",
+    "2026-01-01T00:00:00.000Z",
+  );
+  partial.close();
+
+  const [first, second] = await Promise.all([
+    migrateDatabase(dbPath, { migrationsDir: MIGRATIONS_DIR }),
+    migrateDatabase(dbPath, { migrationsDir: MIGRATIONS_DIR }),
+  ]);
+  const applied = [...first.applied, ...second.applied].sort();
+  assert.deepEqual(applied, MIGRATION_NAMES.slice(1));
+
+  const check = new DatabaseSync(dbPath);
+  assert.equal(check.prepare("SELECT COUNT(*) AS n FROM d1_migrations").get().n, MIGRATION_NAMES.length);
+  check.close();
+});

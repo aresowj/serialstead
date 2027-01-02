@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -172,4 +172,37 @@ test("symlinks escaping the bucket root are rejected on read and write", async (
   await assert.rejects(r2.delete("escape-dir/secret.txt"), /symlink|escapes/i);
   assert.equal(readFileSync(path.join(outsideDir, "secret.txt"), "utf8"), "outside secret");
   assert.equal(existsSync(path.join(outsideDir, "new.txt")), false);
+});
+
+test("concurrent puts keep payload and sidecar consistent", async (t) => {
+  const { root, r2 } = setup(t);
+  const values = Array.from({ length: 8 }, (_, index) => `<svg>${index}</svg>`);
+  await Promise.all(
+    values.map((value) => r2.put("covers/race.svg", value, { httpMetadata: { contentType: "image/svg+xml" } })),
+  );
+  const object = await r2.get("covers/race.svg");
+  assert.ok(object);
+  const text = await object.text();
+  assert.ok(values.includes(text), "payload is one whole write");
+  const sidecar = JSON.parse(readFileSync(path.join(root, ".meta/covers/race.svg.json"), "utf8"));
+  assert.equal(sidecar.etag, `"${sha16(Buffer.from(text))}"`);
+  assert.equal(object.httpEtag, sidecar.etag);
+  assert.deepEqual(
+    walkFiles(root).filter((file) => path.basename(file).startsWith(".tmp-")),
+    [],
+  );
+});
+
+test("a metadata commit failure leaves the previous payload intact", async (t) => {
+  const { root, r2 } = setup(t);
+  await r2.put("covers/keep.svg", "<svg>old</svg>", { httpMetadata: { contentType: "image/svg+xml" } });
+  const metaPath = path.join(root, ".meta/covers/keep.svg.json");
+  unlinkSync(metaPath);
+  mkdirSync(metaPath);
+  await assert.rejects(r2.put("covers/keep.svg", "<svg>new</svg>", { httpMetadata: { contentType: "image/svg+xml" } }));
+  assert.equal(readFileSync(path.join(root, "covers/keep.svg"), "utf8"), "<svg>old</svg>");
+  assert.deepEqual(
+    walkFiles(root).filter((file) => path.basename(file).startsWith(".tmp-")),
+    [],
+  );
 });

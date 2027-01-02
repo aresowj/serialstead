@@ -54,36 +54,6 @@ function cloneRow(row: Record<string, unknown>): Record<string, unknown> {
   return plain;
 }
 
-const ROW_RETURNING = /\bRETURNING\b/i;
-
-function leadingKeyword(sql: string): string {
-  let rest = sql;
-  for (;;) {
-    rest = rest.replace(/^\s+/, "");
-    if (rest.startsWith("--")) {
-      const newline = rest.indexOf("\n");
-      rest = newline === -1 ? "" : rest.slice(newline + 1);
-      continue;
-    }
-    if (rest.startsWith("/*")) {
-      const end = rest.indexOf("*/");
-      rest = end === -1 ? "" : rest.slice(end + 2);
-      continue;
-    }
-    break;
-  }
-  const match = /^([A-Za-z]+)/.exec(rest);
-  return match ? match[1].toUpperCase() : "";
-}
-
-function statementReturnsRows(sql: string): boolean {
-  const keyword = leadingKeyword(sql);
-  if (keyword === "SELECT" || keyword === "WITH" || keyword === "PRAGMA" || keyword === "EXPLAIN" || keyword === "VALUES") {
-    return true;
-  }
-  return ROW_RETURNING.test(sql);
-}
-
 export class D1Statement {
   readonly db: DatabaseSync;
   readonly sql: string;
@@ -139,9 +109,9 @@ export class D1Statement {
     return this.runSync() as D1QueryResult<never>;
   }
 
-  /** True when the statement yields rows (SELECT, PRAGMA, or RETURNING). */
+  /** True when preparing the statement yields result columns (SELECT/RETURNING/etc.). */
   returnsRows(): boolean {
-    return statementReturnsRows(this.sql);
+    return this.statement().columns().length > 0;
   }
 }
 
@@ -173,8 +143,8 @@ export class D1Adapter {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const statement of statements) {
-        if (!(statement instanceof D1Statement)) {
-          throw new TypeError("batch() expects statements created by D1Adapter.prepare()");
+        if (!(statement instanceof D1Statement) || statement.db !== this.db) {
+          throw new TypeError("batch() expects statements created by this D1Adapter");
         }
         results.push(statement.returnsRows() ? statement.allSync() : statement.runSync());
       }

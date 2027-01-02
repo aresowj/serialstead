@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
-import { lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 
@@ -147,8 +147,7 @@ async function toBytes(value: unknown): Promise<Buffer> {
   throw new TypeError(`Unsupported R2 value: ${Object.prototype.toString.call(value)}`);
 }
 
-async function writeAtomic(target: string, data: Uint8Array | string): Promise<void> {
-  const dir = path.dirname(target);
+async function writeTempFile(dir: string, data: Uint8Array | string): Promise<string> {
   const temp = path.join(dir, `.tmp-${randomUUID()}`);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   try {
@@ -157,7 +156,7 @@ async function writeAtomic(target: string, data: Uint8Array | string): Promise<v
     await handle.sync().catch(() => {});
     await handle.close();
     handle = null;
-    await rename(temp, target);
+    return temp;
   } catch (err) {
     if (handle) {
       try {
@@ -169,14 +168,27 @@ async function writeAtomic(target: string, data: Uint8Array | string): Promise<v
     try {
       await unlink(temp);
     } catch {
-      // The temp file may not have been created or may already be renamed.
+      // The temp file may not have been created.
     }
+    throw err;
+  }
+}
+
+/** Hard-link an existing file to a rollback temp path; null when absent. */
+async function backupExisting(target: string): Promise<string | null> {
+  const backup = path.join(path.dirname(target), `.tmp-bak-${randomUUID()}`);
+  try {
+    await link(target, backup);
+    return backup;
+  } catch (err) {
+    if (isNotFound(err)) return null;
     throw err;
   }
 }
 
 export class FsR2Adapter {
   readonly root: string;
+  private keyLocks = new Map<string, Promise<void>>();
 
   constructor(rootDir: string) {
     const resolved = path.resolve(rootDir);
@@ -192,6 +204,23 @@ export class FsR2Adapter {
       throw new Error("Invalid media key: escapes bucket root");
     }
     return resolved;
+  }
+
+  private async withKeyLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.keyLocks.get(key) ?? Promise.resolve();
+    let release = () => {};
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = previous.then(() => current);
+    this.keyLocks.set(key, chained);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.keyLocks.get(key) === chained) this.keyLocks.delete(key);
+    }
   }
 
   private metaPath(key: string): string {
@@ -300,6 +329,11 @@ export class FsR2Adapter {
   }
 
   async get(key: string): Promise<LocalR2Object | null> {
+    validateR2Key(key);
+    return this.withKeyLock(key, () => this.getLocked(key));
+  }
+
+  private async getLocked(key: string): Promise<LocalR2Object | null> {
     const target = this.resolveKey(key);
     const realTarget = await this.safeReadPath(target);
     if (!realTarget) return null;
@@ -342,6 +376,11 @@ export class FsR2Adapter {
   }
 
   async head(key: string): Promise<LocalR2HeadObject | null> {
+    validateR2Key(key);
+    return this.withKeyLock(key, () => this.headLocked(key));
+  }
+
+  private async headLocked(key: string): Promise<LocalR2HeadObject | null> {
     const target = this.resolveKey(key);
     const realTarget = await this.safeReadPath(target);
     if (!realTarget) return null;
@@ -372,6 +411,15 @@ export class FsR2Adapter {
     value: string | Uint8Array | ArrayBuffer | ArrayBufferView | ReadableStream | Blob,
     options: LocalR2PutOptions = {},
   ): Promise<LocalR2HeadObject> {
+    validateR2Key(key);
+    return this.withKeyLock(key, () => this.putLocked(key, value, options));
+  }
+
+  private async putLocked(
+    key: string,
+    value: string | Uint8Array | ArrayBuffer | ArrayBufferView | ReadableStream | Blob,
+    options: LocalR2PutOptions = {},
+  ): Promise<LocalR2HeadObject> {
     const target = this.resolveKey(key);
     const bytes = await toBytes(value);
     const payloadDir = path.dirname(target);
@@ -386,8 +434,40 @@ export class FsR2Adapter {
     await this.rejectSymlinkTarget(target);
     await this.rejectSymlinkTarget(meta);
 
-    await writeAtomic(target, bytes);
-    await writeAtomic(meta, JSON.stringify(sidecar));
+    const payloadTemp = await writeTempFile(payloadDir, bytes);
+    let metaTemp: string | null = null;
+    let payloadBackup: string | null = null;
+    let metaBackup: string | null = null;
+    let payloadRenamed = false;
+    let metaRenamed = false;
+    try {
+      metaTemp = await writeTempFile(path.dirname(meta), JSON.stringify(sidecar));
+      payloadBackup = await backupExisting(target);
+      metaBackup = await backupExisting(meta);
+      await rename(payloadTemp, target);
+      payloadRenamed = true;
+      await rename(metaTemp, meta);
+      metaRenamed = true;
+      metaTemp = null;
+    } catch (err) {
+      if (payloadRenamed) {
+        if (payloadBackup) await rename(payloadBackup, target).catch(() => {});
+        else await unlink(target).catch(() => {});
+        payloadBackup = null;
+      }
+      if (metaRenamed) {
+        if (metaBackup) await rename(metaBackup, meta).catch(() => {});
+        else await unlink(meta).catch(() => {});
+        metaBackup = null;
+      }
+      await unlink(payloadTemp).catch(() => {});
+      if (metaTemp) await unlink(metaTemp).catch(() => {});
+      if (payloadBackup) await unlink(payloadBackup).catch(() => {});
+      if (metaBackup) await unlink(metaBackup).catch(() => {});
+      throw err;
+    }
+    if (payloadBackup) await unlink(payloadBackup).catch(() => {});
+    if (metaBackup) await unlink(metaBackup).catch(() => {});
 
     const info = await stat(target);
     return {
@@ -404,6 +484,11 @@ export class FsR2Adapter {
   }
 
   async delete(key: string): Promise<void> {
+    validateR2Key(key);
+    return this.withKeyLock(key, () => this.deleteLocked(key));
+  }
+
+  private async deleteLocked(key: string): Promise<void> {
     const target = this.resolveKey(key);
     const meta = this.metaPath(key);
     for (const file of [target, meta]) {

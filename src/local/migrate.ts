@@ -72,7 +72,12 @@ export async function migrateDatabase(dbPath: string, options: MigrateOptions = 
     if (pending.length > 0 && existedBefore) {
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      backupPath = `${dbPath}.pre-migration-${stamp}.bak`;
+      let candidate = `${dbPath}.pre-migration-${stamp}.bak`;
+      let suffix = 1;
+      while (existsSync(candidate)) {
+        candidate = `${dbPath}.pre-migration-${stamp}-${suffix++}.bak`;
+      }
+      backupPath = candidate;
       await backup(db, backupPath);
     }
 
@@ -83,6 +88,13 @@ export async function migrateDatabase(dbPath: string, options: MigrateOptions = 
       const sql = stripForeignKeysPragma(readFileSync(path.join(migrationsDir, name), "utf8"));
       db.exec("BEGIN IMMEDIATE");
       try {
+        // Another process may have applied this migration while we waited for
+        // the write lock (or between backups); re-check inside the transaction.
+        const already = db.prepare("SELECT 1 AS applied FROM d1_migrations WHERE name = ?").get(name);
+        if (already) {
+          db.exec("COMMIT");
+          continue;
+        }
         db.exec(sql);
         db.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)").run(
           name,

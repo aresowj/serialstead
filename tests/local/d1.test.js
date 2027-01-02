@@ -157,3 +157,30 @@ test("checkpointAndClose is idempotent and checkpoints WAL", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("batch rejects statements from another adapter and uses prepared column metadata", async (t) => {
+  const { adapter } = openDb(t);
+  const other = new D1Adapter(":memory:");
+  t.after(() => other.checkpointAndClose());
+  await adapter.prepare("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)").run();
+  await adapter.prepare("INSERT INTO notes (body) VALUES ('one')").run();
+  await other.prepare("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)").run();
+
+  await assert.rejects(
+    adapter.batch([other.prepare("INSERT INTO notes (body) VALUES ('foreign')")]),
+    /this D1Adapter/,
+  );
+  assert.equal(await adapter.prepare("SELECT COUNT(*) AS n FROM notes").first("n"), 1);
+
+  const results = await adapter.batch([
+    adapter.prepare("WITH c AS (SELECT 'two' AS body) UPDATE notes SET body = (SELECT body FROM c)"),
+    adapter.prepare("-- RETURNING is only a comment here\nUPDATE notes SET body = 'three'"),
+    adapter.prepare("WITH c AS (SELECT 42 AS answer) SELECT answer FROM c"),
+  ]);
+  assert.equal(results[0].meta.changes, 1);
+  assert.deepEqual(results[0].results, []);
+  assert.equal(results[1].meta.changes, 1);
+  assert.deepEqual(results[1].results, []);
+  assert.deepEqual(results[2].results, [{ answer: 42 }]);
+  assert.equal(await adapter.prepare("SELECT body FROM notes").first("body"), "three");
+});
