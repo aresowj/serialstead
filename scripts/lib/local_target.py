@@ -46,24 +46,18 @@ LOCAL_BACKUP_VERSION = 1
 
 
 # ---- Locking ------------------------------------------------------------------
+def _lock_uid_label() -> str:
+    geteuid = getattr(os, "geteuid", None)
+    if callable(geteuid):
+        return str(geteuid())
+    getuid = getattr(os, "getuid", None)
+    if callable(getuid):
+        return str(getuid())
+    return os.environ.get("USERNAME", "user")
+
+
 def _lock_dir() -> Path:
-    uid = os.getuid() if hasattr(os, "getuid") else os.environ.get("USERNAME", "user")
-    path = Path(tempfile.gettempdir()) / f"serialstead-locks-{uid}"
-    try:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if hasattr(os, "getuid") and (path.lstat().st_mode & 0o077):
-            os.chmod(path, 0o700)
-        dir_stat = path.lstat()
-    except OSError as exc:
-        raise CliError(f"cannot prepare local target lock directory {path}: {exc}") from exc
-    if not stat.S_ISDIR(dir_stat.st_mode):
-        raise CliError(f"unsafe local target lock directory: {path}")
-    if hasattr(os, "getuid"):
-        if dir_stat.st_uid != os.getuid():
-            raise CliError(f"local target lock directory is not owned by this user: {path}")
-        if dir_stat.st_mode & 0o077:
-            raise CliError(f"local target lock directory is not private: {path}")
-    return path
+    return Path(tempfile.gettempdir()) / f"serialstead-locks-{_lock_uid_label()}"
 
 
 def _lock_path_for_db(db_path: Path) -> Path:
@@ -73,26 +67,81 @@ def _lock_path_for_db(db_path: Path) -> Path:
     return _lock_dir() / f"{digest}.lock"
 
 
-@contextmanager
-def _target_lock(db_path: Path, *, exclusive: bool) -> Iterator[None]:
-    """Coordinate CLI writers against backup/restore snapshots."""
-    path = _lock_path_for_db(db_path)
+def _lock_owned_by_user(st: os.stat_result) -> bool:
+    geteuid = getattr(os, "geteuid", None)
+    return True if not callable(geteuid) else st.st_uid == geteuid()
+
+
+def _open_lock_dir_fd(path: Path) -> int:
+    flags = os.O_RDONLY
+    flags |= getattr(os, "O_DIRECTORY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    try:
+        try:
+            fd = os.open(str(path), flags)
+        except FileNotFoundError:
+            try:
+                os.mkdir(str(path), 0o700)
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                raise CliError(
+                    f"cannot create local target lock directory {path}: {exc}"
+                ) from exc
+            fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise CliError(f"cannot open local target lock directory {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise CliError(f"unsafe local target lock directory: {path}")
+        if not _lock_owned_by_user(st):
+            raise CliError(f"local target lock directory is not owned by this user: {path}")
+        if hasattr(os, "fchmod") and (st.st_mode & 0o077):
+            os.fchmod(fd, 0o700)
+            st = os.fstat(fd)
+        if st.st_mode & 0o077:
+            raise CliError(f"local target lock directory is not private: {path}")
+    except CliError:
+        os.close(fd)
+        raise
+    except OSError as exc:
+        os.close(fd)
+        raise CliError(f"cannot validate local target lock directory {path}: {exc}") from exc
+    return fd
+
+
+def _open_lock_file_fd(path: Path, dir_fd: int, name: str) -> int:
     flags = os.O_CREAT | os.O_RDWR
     flags |= getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_CLOEXEC", 0)
     try:
-        fd = os.open(str(path), flags, 0o600)
+        fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
     except OSError as exc:
         raise CliError(f"cannot open local target lock {path}: {exc}") from exc
-    if hasattr(os, "getuid"):
-        try:
-            st = os.fstat(fd)
-        except OSError as exc:
-            os.close(fd)
-            raise CliError(f"cannot inspect local target lock {path}: {exc}") from exc
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-            os.close(fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or not _lock_owned_by_user(st):
             raise CliError(f"unsafe local target lock file: {path}")
+    except CliError:
+        os.close(fd)
+        raise
+    except OSError as exc:
+        os.close(fd)
+        raise CliError(f"cannot inspect local target lock {path}: {exc}") from exc
+    return fd
+
+
+@contextmanager
+def _target_lock(db_path: Path, *, exclusive: bool) -> Iterator[None]:
+    """Coordinate CLI writers against backup/restore snapshots."""
+    path = _lock_path_for_db(db_path)
+    dir_fd = _open_lock_dir_fd(path.parent)
+    try:
+        fd = _open_lock_file_fd(path, dir_fd, path.name)
+    finally:
+        os.close(dir_fd)
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
@@ -115,6 +164,20 @@ def _target_lock(db_path: Path, *, exclusive: bool) -> Iterator[None]:
 
 
 # ---- Paths / validation -------------------------------------------------------
+def _reject_db_media_overlap(db_path: Path, media_dir: Path | None) -> None:
+    if media_dir is None:
+        return
+    if (
+        db_path == media_dir
+        or db_path.is_relative_to(media_dir)
+        or media_dir.is_relative_to(db_path)
+    ):
+        raise CliError(
+            "the local database path must not overlap the media directory",
+            hint="Keep --sqlite outside --media-dir (or use --data-dir).",
+        )
+
+
 def resolve_local_paths(
     *,
     sqlite: str | Path | None = None,
@@ -126,7 +189,9 @@ def resolve_local_paths(
         base = Path(data_dir).expanduser()
         db = Path(sqlite).expanduser() if sqlite else base / DATA_DB_NAME
         media = Path(media_dir).expanduser() if media_dir else base / DATA_MEDIA_NAME
-        return db.resolve(), media.resolve()
+        db_resolved, media_resolved = db.resolve(), media.resolve()
+        _reject_db_media_overlap(db_resolved, media_resolved)
+        return db_resolved, media_resolved
     if not sqlite:
         raise CliError(
             "a local target needs --data-dir DIR or --sqlite PATH",
@@ -134,7 +199,10 @@ def resolve_local_paths(
         )
     db = Path(sqlite).expanduser()
     media = Path(media_dir).expanduser() if media_dir else None
-    return db.resolve(), media.resolve() if media else None
+    db_resolved = db.resolve()
+    media_resolved = media.resolve() if media else None
+    _reject_db_media_overlap(db_resolved, media_resolved)
+    return db_resolved, media_resolved
 
 
 def validate_media_key(key: str) -> str:
@@ -333,6 +401,7 @@ class LocalTarget:
     ):
         self.db_path = Path(db_path).expanduser().resolve()
         self.media_dir = Path(media_dir).expanduser().resolve() if media_dir else None
+        _reject_db_media_overlap(self.db_path, self.media_dir)
         self.bucket = (bucket if self.media_dir is not None else None)
         self.verbose = verbose
         self.migrations_dir = (
@@ -688,6 +757,7 @@ def _backup_local_locked(
 ) -> dict:
     source_db = Path(sqlite_path).expanduser().resolve()
     source_media = Path(media_dir).expanduser().resolve() if media_dir else None
+    _reject_db_media_overlap(source_db, source_media)
     target = Path(out_dir).expanduser().resolve()
     if not source_db.is_file():
         raise CliError(f"local database not found: {source_db}")
@@ -868,6 +938,7 @@ def _restore_local_paths_locked(
     manifest, verified = verify_local_backup(backup_dir)
     db_target = Path(sqlite_path).expanduser().resolve()
     media_target = Path(media_dir).expanduser().resolve()
+    _reject_db_media_overlap(db_target, media_target)
     if (
         db_target == backup_dir
         or db_target.is_relative_to(backup_dir)

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ from lib.local_target import (
     LOCAL_BACKUP_MANIFEST,
     LocalTarget,
     backup_local,
+    resolve_local_paths,
     restore_local_dir,
     restore_local_paths,
 )
@@ -207,6 +209,35 @@ class LocalTargetUnitTests(unittest.TestCase):
             target.r2_put("local", "meta-alias/pwn.json", src, content_type="text/plain")
         self.assertFalse((self.media / ".meta" / "pwn.json").exists())
 
+    def test_lock_dir_symlink_is_rejected_without_chmodding_target(self):
+        if not hasattr(os, "geteuid") or not hasattr(os, "O_NOFOLLOW"):
+            self.skipTest("posix-only lock directory check")
+        lock_base = self.tmp / "lock-base"
+        lock_base.mkdir()
+        external = self.tmp / "external-lock-dir"
+        external.mkdir()
+        os.chmod(external, 0o755)
+        link = lock_base / f"serialstead-locks-{os.geteuid()}"
+        try:
+            os.symlink(external, link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        with patch("lib.local_target.tempfile.gettempdir", return_value=str(lock_base)):
+            with self.assertRaises(CliError):
+                LocalTarget(self.db, self.media)
+        self.assertEqual(stat.S_IMODE(external.stat().st_mode), 0o755)
+
+    def test_sqlite_path_inside_or_equal_media_dir_is_rejected(self):
+        media = self.tmp / "custom" / "media"
+        media.mkdir(parents=True)
+        with self.assertRaises(CliError):
+            resolve_local_paths(sqlite=media / "serialstead.sqlite3", media_dir=media)
+        with self.assertRaises(CliError):
+            resolve_local_paths(sqlite=media, media_dir=media)
+        with self.assertRaises(CliError):
+            LocalTarget(media / "serialstead.sqlite3", media)
+        self.assertFalse((media / "serialstead.sqlite3").exists())
+
     def test_meta_directory_symlink_escape_is_rejected(self):
         outside = self.tmp / "outside"
         outside.mkdir()
@@ -354,6 +385,20 @@ class LocalCliTests(TempWorkspace):
         finally:
             conn.close()
         self.assertIn("porter unicode61", sql)
+
+    def test_cli_rejects_sqlite_inside_media_dir(self):
+        make_work(self.stage, "novel-a", "Novel A", {"001-one.md": "# One\n\nBody.\n"})
+        media = self.tmp / "overlap-media"
+        media.mkdir(parents=True)
+        proc = run_cli([
+            "ingest", "--source", str(self.stage), "--out-dir", str(self.out),
+            "--state-dir", str(self.state_dir),
+            "--sqlite", str(media / "serialstead.sqlite3"),
+            "--media-dir", str(media), "--quiet",
+        ], env=self.env())
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("media", proc.stderr.lower())
+        self.assertFalse((media / "serialstead.sqlite3").exists())
 
     def test_ingest_spillover_covers_rollback_and_sqlite_media_flags(self):
         work_a = self.stage / "novel-a"
