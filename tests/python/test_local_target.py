@@ -94,6 +94,62 @@ class LocalTargetUnitTests(unittest.TestCase):
         with self.assertRaises(CliError):
             target.execute_sql("INSERT INTO work_tags (work_id, tag_id) VALUES (999, 999)")
 
+    def test_existing_schema_without_d1_migrations_is_baselined_and_upgraded(self):
+        expected = sorted(path.name for path in (ROOT / "migrations").glob("*.sql"))
+
+        # A DB created directly from schema.sql has no d1_migrations bookkeeping.
+        self.db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db))
+        conn.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+        conn.close()
+        target = LocalTarget(self.db, self.media)
+        self.assertEqual(
+            [row["name"] for row in target.query_json("SELECT name FROM d1_migrations ORDER BY name")],
+            expected,
+        )
+        target.execute_sql("INSERT INTO tags (name) VALUES ('schema-only')")
+
+        # A database at the 0001 schema only gets the remaining migrations applied.
+        partial_db = self.tmp / "partial" / "serialstead.sqlite3"
+        partial_media = self.tmp / "partial" / "media"
+        partial_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(partial_db))
+        conn.executescript((ROOT / "migrations" / "0001_schema.sql").read_text(encoding="utf-8"))
+        conn.close()
+        partial = LocalTarget(partial_db, partial_media)
+        self.assertEqual(
+            [row["name"] for row in partial.query_json("SELECT name FROM d1_migrations ORDER BY name")],
+            expected,
+        )
+        conn = sqlite3.connect(str(partial_db))
+        try:
+            works_cols = {row[1] for row in conn.execute("PRAGMA table_info(works)")}
+            self.assertTrue(
+                {"lang", "origin", "favorite", "source_url", "source_adapter", "sync_uid"} <= works_cols
+            )
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertTrue(
+                {"work_covers", "paragraph_illustrations", "tag_aliases", "sync_tombstones"} <= tables
+            )
+        finally:
+            conn.close()
+
+    def test_sql_splitter_handles_comments_and_trigger_bodies(self):
+        target = LocalTarget(self.db, self.media)
+        target.execute_sql("""
+            /* block comment with ; semicolon */
+            CREATE TABLE note_log (id INTEGER PRIMARY KEY, msg TEXT);
+            CREATE TABLE audit_log (msg TEXT);
+            CREATE TRIGGER note_trig AFTER INSERT ON note_log
+            BEGIN
+              INSERT INTO audit_log VALUES (NEW.msg || ';a');
+              INSERT INTO audit_log VALUES (NEW.msg || ';b');
+            END;
+            INSERT INTO note_log (msg) VALUES ('direct');
+        """)
+        rows = target.query_json("SELECT msg FROM audit_log ORDER BY rowid")
+        self.assertEqual([row["msg"] for row in rows], ["direct;a", "direct;b"])
+
     def test_media_key_validation_and_traversal_rejection(self):
         target = LocalTarget(self.db, self.media)
         src = self.tmp / "payload.bin"

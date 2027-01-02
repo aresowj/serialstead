@@ -7,7 +7,9 @@ lives under ``<media_dir>/<key>`` with JSON sidecars in
 the same layout.
 
 Also provides WAL-safe local backup/restore helpers used by
-``library_cli.py export --mode local-backup|local-restore``.
+``library_cli.py export --mode local-backup|local-restore``. LocalTarget
+writes and backup/restore coordinate through an advisory file lock; stop any
+external server or process using the database before restoring.
 """
 
 from __future__ import annotations
@@ -19,7 +21,18 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
 
 from .util import CliError, sha256_file, utcnow
 
@@ -29,6 +42,45 @@ META_DIR_NAME = ".meta"
 LOCAL_BACKUP_MANIFEST = "backup-manifest.json"
 LOCAL_BACKUP_FORMAT = "serialstead-local-backup"
 LOCAL_BACKUP_VERSION = 1
+
+
+# ---- Locking ------------------------------------------------------------------
+def _lock_path_for_db(db_path: Path) -> Path:
+    """Stable lock path outside the data tree (safe across dir replacement)."""
+    resolved = str(Path(db_path).expanduser().resolve())
+    digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:24]
+    lock_dir = Path(tempfile.gettempdir()) / "serialstead-locks"
+    return lock_dir / f"{digest}.lock"
+
+
+@contextmanager
+def _target_lock(db_path: Path, *, exclusive: bool) -> Iterator[None]:
+    """Coordinate CLI writers against backup/restore snapshots."""
+    path = _lock_path_for_db(db_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:
+        raise CliError(f"cannot open local target lock {path}: {exc}") from exc
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        elif msvcrt is not None:  # pragma: no cover - Windows
+            os.lseek(fd, 0, os.SEEK_SET)
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            elif msvcrt is not None:  # pragma: no cover - Windows
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        finally:
+            os.close(fd)
 
 
 # ---- Paths / validation -------------------------------------------------------
@@ -90,46 +142,30 @@ def _resolve_media_paths(media_dir: Path, key: str) -> tuple[Path, Path]:
 
 
 # ---- SQL statement splitting --------------------------------------------------
+def _is_comment_only(stmt: str) -> bool:
+    stripped = re.sub(r"--[^\n]*|/\*.*?\*/", "", stmt, flags=re.S).strip()
+    return not stripped
+
+
 def _split_sql_statements(sql: str) -> list[str]:
-    """Split on semicolons outside single-quoted strings and -- comments."""
+    """Split statements using SQLite's own completeness check.
+
+    This handles semicolons inside quoted strings, line/block comments, and
+    trigger BEGIN ... END bodies correctly.
+    """
     out: list[str] = []
     buf: list[str] = []
-    in_str = False
-    i = 0
-    while i < len(sql):
-        ch = sql[i]
-        if in_str:
-            buf.append(ch)
-            if ch == "'":
-                if i + 1 < len(sql) and sql[i + 1] == "'":
-                    buf.append("'")
-                    i += 2
-                    continue
-                in_str = False
-            i += 1
-            continue
-        if ch == "'":
-            in_str = True
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == "-" and i + 1 < len(sql) and sql[i + 1] == "-":
-            nl = sql.find("\n", i)
-            if nl < 0:
-                break
-            i = nl
-            continue
-        if ch == ";":
-            stmt = "".join(buf).strip()
-            if stmt:
-                out.append(stmt)
-            buf = []
-            i += 1
-            continue
+    for ch in sql:
         buf.append(ch)
-        i += 1
+        if ch == ";":
+            candidate = "".join(buf)
+            if sqlite3.complete_statement(candidate):
+                stmt = candidate.strip()
+                if stmt and not _is_comment_only(stmt):
+                    out.append(stmt)
+                buf = []
     tail = "".join(buf).strip()
-    if tail:
+    if tail and not _is_comment_only(tail):
         out.append(tail)
     return out
 
@@ -270,34 +306,53 @@ class LocalTarget:
             raise CliError(f"invalid FTS tokenizer: {fts_tokenizer!r}")
         self.fts_tokenizer = fts_tokenizer or None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._ensure_schema()
+        with _target_lock(self.db_path, exclusive=True):
+            self._ensure_schema()
 
     # -- sqlite plumbing --
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-        conn.row_factory = sqlite3.Row
+        conn: sqlite3.Connection | None = None
         try:
+            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+            conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout = 5000")
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA foreign_keys = ON")
-        except Exception:
-            conn.close()
-            raise
+        except sqlite3.Error as exc:
+            if conn is not None:
+                conn.close()
+            raise CliError(f"local SQLite connection failed: {exc}") from exc
         return conn
 
     def _ensure_schema(self) -> None:
         conn = self._connect()
         try:
-            tables = {
-                str(row[0])
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-                )
-            }
-            if not tables or "d1_migrations" in tables:
-                self._apply_migrations(conn)
+            self._apply_migrations(conn)
         finally:
             conn.close()
+
+    def _statement_already_present(self, conn: sqlite3.Connection, stmt: str) -> bool:
+        text = re.sub(r"/\*.*?\*/|--[^\n]*", "", stmt, flags=re.S).strip()
+        m = re.match(
+            r"(?is)^CREATE\s+(?:VIRTUAL\s+)?(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+"
+            r"IF\s+NOT\s+EXISTS\s+([^\s(]+)",
+            text,
+        )
+        if m:
+            name = m.group(1).strip('`"[]')
+            row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = ?", (name,)
+            ).fetchone()
+            return row is not None
+        m = re.match(
+            r"(?is)^ALTER\s+TABLE\s+([^\s]+)\s+ADD\s+COLUMN\s+([^\s]+)", text
+        )
+        if m:
+            table = m.group(1).strip('`"[]')
+            column = m.group(2).strip('`"[]')
+            rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
+            return any(str(row[1]) == column for row in rows)
+        return False
 
     def _apply_migrations(self, conn: sqlite3.Connection) -> None:
         if not self.migrations_dir.is_dir():
@@ -313,13 +368,16 @@ class LocalTarget:
             # CREATE TABLE starts an implicit transaction in Python's sqlite3 only
             # for DML; commit explicitly so BEGIN IMMEDIATE below is clean.
             conn.commit()
+            applied = {str(row["name"]) for row in conn.execute("SELECT name FROM d1_migrations")}
         except sqlite3.Error as exc:
             raise CliError(f"local migration setup failed: {exc}") from exc
-        applied = {str(row["name"]) for row in conn.execute("SELECT name FROM d1_migrations")}
         for path in paths:
             if path.name in applied:
                 continue
-            sql = path.read_text(encoding="utf-8")
+            try:
+                sql = path.read_text(encoding="utf-8")
+            except OSError as exc:
+                raise CliError(f"cannot read local migration {path.name}: {exc}") from exc
             if self.fts_tokenizer:
                 sql = re.sub(
                     r"tokenize\s*=\s*'[^']*'",
@@ -339,6 +397,10 @@ class LocalTarget:
                     applied.add(path.name)
                     continue
                 for stmt in statements:
+                    # Existing schema.sql-created databases (and concurrent
+                    # upgraders) may already have some or all effects present.
+                    if self._statement_already_present(conn, stmt):
+                        continue
                     conn.execute(stmt)
                 conn.execute(
                     "INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)",
@@ -354,21 +416,22 @@ class LocalTarget:
                 raise CliError(f"local migration failed for {path.name}: {exc}") from exc
 
     def _execute_script(self, sql: str, label: str) -> tuple[int, str, str]:
-        statements = _split_sql_statements(sql)
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            for stmt in statements:
-                conn.execute(stmt)
-            conn.commit()
-        except sqlite3.Error as exc:
+        with _target_lock(self.db_path, exclusive=False):
+            statements = _split_sql_statements(sql)
+            conn = self._connect()
             try:
-                conn.rollback()
-            except sqlite3.Error:
-                pass
-            raise CliError(f"local SQLite execute failed for {label}: {exc}") from exc
-        finally:
-            conn.close()
+                conn.execute("BEGIN IMMEDIATE")
+                for stmt in statements:
+                    conn.execute(stmt)
+                conn.commit()
+            except sqlite3.Error as exc:
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
+                raise CliError(f"local SQLite execute failed for {label}: {exc}") from exc
+            finally:
+                conn.close()
         return 0, "", ""
 
     # -- Wrangler-compatible interface --
@@ -380,20 +443,32 @@ class LocalTarget:
         return self._execute_script(sql, "inline SQL")
 
     def query_json(self, sql: str, *, remote: bool | None = None) -> list[dict]:
-        conn = self._connect()
-        try:
-            rows: list[dict] = []
-            for stmt in _split_sql_statements(sql):
-                cur = conn.execute(stmt)
-                if cur.description is not None:
-                    rows = [dict(row) for row in cur.fetchall()]
-            return rows
-        except sqlite3.Error as exc:
-            raise CliError(f"local SQLite query failed: {exc}") from exc
-        finally:
-            conn.close()
+        with _target_lock(self.db_path, exclusive=False):
+            conn = self._connect()
+            try:
+                rows: list[dict] = []
+                for stmt in _split_sql_statements(sql):
+                    cur = conn.execute(stmt)
+                    if cur.description is not None:
+                        rows = [dict(row) for row in cur.fetchall()]
+                return rows
+            except sqlite3.Error as exc:
+                raise CliError(f"local SQLite query failed: {exc}") from exc
+            finally:
+                conn.close()
 
     def r2_put(
+        self,
+        bucket: str,
+        key: str,
+        file: Path,
+        *,
+        content_type: str | None = None,
+    ) -> None:
+        with _target_lock(self.db_path, exclusive=False):
+            self._r2_put_locked(bucket, key, file, content_type=content_type)
+
+    def _r2_put_locked(
         self,
         bucket: str,
         key: str,
@@ -503,14 +578,18 @@ def verify_local_backup(from_dir: Path) -> tuple[dict, dict[str, Path]]:
             raise CliError(f"backup manifest path escapes the backup directory: {rel}")
         if not path.is_file():
             raise CliError(f"backup file missing: {rel}")
-        actual = sha256_file(path)
+        try:
+            actual = sha256_file(path)
+            file_size = path.stat().st_size
+        except OSError as exc:
+            raise CliError(f"cannot read backup file {rel}: {exc}") from exc
         if actual != info["sha256"]:
             raise CliError(
                 f"backup file checksum mismatch: {rel}",
                 hint="The backup is corrupt or was modified; use a different copy.",
             )
         size = info.get("bytes")
-        if isinstance(size, int) and path.stat().st_size != size:
+        if isinstance(size, int) and file_size != size:
             raise CliError(f"backup file size mismatch: {rel}")
         verified[rel] = path
     return manifest, verified
@@ -547,6 +626,23 @@ def backup_local(
     force: bool = False,
 ) -> dict:
     """WAL-safe online snapshot + media copy + SHA-256 manifest."""
+    source_db = Path(sqlite_path).expanduser().resolve()
+    try:
+        with _target_lock(source_db, exclusive=True):
+            return _backup_local_locked(source_db, media_dir, out_dir, force=force)
+    except CliError:
+        raise
+    except (OSError, sqlite3.Error) as exc:
+        raise CliError(f"local backup failed: {exc}") from exc
+
+
+def _backup_local_locked(
+    sqlite_path: Path,
+    media_dir: Path | None,
+    out_dir: Path,
+    *,
+    force: bool = False,
+) -> dict:
     source_db = Path(sqlite_path).expanduser().resolve()
     source_media = Path(media_dir).expanduser().resolve() if media_dir else None
     target = Path(out_dir).expanduser().resolve()
@@ -626,7 +722,22 @@ def _copy_verified_media(verified: dict[str, Path], media_out: Path) -> int:
 
 
 def restore_local_dir(from_dir: Path, data_dir: Path, *, force: bool = False) -> dict:
-    """Verify a backup and restore it into a data directory atomically."""
+    """Verify a backup and restore it into a data directory atomically.
+
+    Takes an exclusive advisory lock shared with LocalTarget writers. Stop any
+    external server or process using the database before restoring.
+    """
+    target = Path(data_dir).expanduser().resolve()
+    try:
+        with _target_lock(target / DATA_DB_NAME, exclusive=True):
+            return _restore_local_dir_locked(from_dir, target, force=force)
+    except CliError:
+        raise
+    except (OSError, sqlite3.Error) as exc:
+        raise CliError(f"local restore failed: {exc}") from exc
+
+
+def _restore_local_dir_locked(from_dir: Path, data_dir: Path, *, force: bool = False) -> dict:
     backup_dir = Path(from_dir).expanduser().resolve()
     manifest, verified = verify_local_backup(backup_dir)
     target = Path(data_dir).expanduser().resolve()
@@ -664,7 +775,28 @@ def restore_local_paths(
     *,
     force: bool = False,
 ) -> dict:
-    """Restore a backup into explicit sqlite/media paths."""
+    """Restore a backup into explicit sqlite/media paths.
+
+    Takes an exclusive advisory lock shared with LocalTarget writers. Stop any
+    external server or process using the database before restoring.
+    """
+    db_target = Path(sqlite_path).expanduser().resolve()
+    try:
+        with _target_lock(db_target, exclusive=True):
+            return _restore_local_paths_locked(from_dir, sqlite_path, media_dir, force=force)
+    except CliError:
+        raise
+    except (OSError, sqlite3.Error) as exc:
+        raise CliError(f"local restore failed: {exc}") from exc
+
+
+def _restore_local_paths_locked(
+    from_dir: Path,
+    sqlite_path: Path,
+    media_dir: Path,
+    *,
+    force: bool = False,
+) -> dict:
     backup_dir = Path(from_dir).expanduser().resolve()
     manifest, verified = verify_local_backup(backup_dir)
     db_target = Path(sqlite_path).expanduser().resolve()

@@ -148,6 +148,7 @@ python3 scripts/library_cli.py ingest --source ./canonical --out-dir ./out --dat
 python3 scripts/library_cli.py rollback --work my-novel --chapter 003-the-gate --version 1 --out-dir ./out --data-dir ./data --apply
 # Or pass --sqlite PATH and --media-dir DIR separately.
 # WAL-safe local backup/restore (verify SHA-256 manifest; --force overwrites a non-empty target)
+# Stop any local server or other writers before local-restore.
 python3 scripts/library_cli.py export --mode local-backup --data-dir ./data --out-dir ./backup
 python3 scripts/library_cli.py export --mode local-restore --from-dir ./backup --data-dir ./restored-data
 
