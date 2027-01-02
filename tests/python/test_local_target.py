@@ -18,6 +18,7 @@ from lib.local_target import (
     LocalTarget,
     backup_local,
     restore_local_dir,
+    restore_local_paths,
 )
 from lib.util import CliError
 
@@ -112,6 +113,10 @@ class LocalTargetUnitTests(unittest.TestCase):
             ".meta",
             ".meta/file.json",
             ".meta/nested/file.json",
+            ".META/file.json",
+            ".Meta/nested/file.json",
+            ".meta./file.json",
+            ".meta /file.json",
         ]
         for key in bad_keys:
             with self.subTest(key=key):
@@ -130,6 +135,16 @@ class LocalTargetUnitTests(unittest.TestCase):
         with self.assertRaises(CliError):
             target.r2_put("local", "link/escape.txt", src, content_type="text/plain")
         self.assertFalse((outside / "escape.txt").exists())
+
+        # A symlink pointing at .meta must not let a payload land in sidecars.
+        meta_link = self.media / "meta-alias"
+        try:
+            os.symlink(self.media / ".meta", meta_link)
+        except (OSError, NotImplementedError):
+            return
+        with self.assertRaises(CliError):
+            target.r2_put("local", "meta-alias/pwn.json", src, content_type="text/plain")
+        self.assertFalse((self.media / ".meta" / "pwn.json").exists())
 
     def test_r2_put_writes_payload_and_exact_sidecar_metadata(self):
         target = LocalTarget(self.db, self.media)
@@ -165,7 +180,7 @@ class LocalTargetUnitTests(unittest.TestCase):
         real_replace = os.replace
 
         def fail_payload(tmp, dest):
-            if str(dest).endswith("cover.png"):
+            if Path(tmp).name.startswith(".tmp-") and str(dest).endswith("cover.png"):
                 raise OSError("disk full")
             return real_replace(tmp, dest)
 
@@ -184,6 +199,8 @@ class LocalTargetUnitTests(unittest.TestCase):
         with patch("lib.local_target.os.replace", side_effect=fail_sidecar):
             with self.assertRaises(CliError):
                 target.r2_put("local", key, src, content_type="image/png")
+        self.assertEqual((self.media / key).read_bytes(), b"old payload")
+        self.assertEqual((self.media / ".meta" / f"{key}.json").read_bytes(), old_sidecar)
         self.assertEqual(list(self.media.rglob(".tmp-*")), [])
 
 
@@ -221,11 +238,13 @@ class LocalCliTests(TempWorkspace):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM works").fetchone()[0], 1)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM chapters").fetchone()[0], 2)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM chapters_fts").fetchone()[0], 2)
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM d1_migrations").fetchone()[0], 8)
-            names = [row[0] for row in conn.execute("SELECT name FROM d1_migrations ORDER BY name")]
+            expected_migrations = sorted(p.name for p in (ROOT / "migrations").glob("*.sql"))
             self.assertEqual(
-                names, sorted(p.name for p in (ROOT / "migrations").glob("*.sql"))
+                conn.execute("SELECT COUNT(*) FROM d1_migrations").fetchone()[0],
+                len(expected_migrations),
             )
+            names = [row[0] for row in conn.execute("SELECT name FROM d1_migrations ORDER BY name")]
+            self.assertEqual(names, expected_migrations)
             cover_key = conn.execute("SELECT cover_r2_key FROM works WHERE slug='book'").fetchone()[0]
         finally:
             conn.close()
@@ -235,6 +254,30 @@ class LocalCliTests(TempWorkspace):
         meta = sidecar(self.media, cover_key)
         self.assertEqual(meta["contentType"], "image/svg+xml")
         self.assertEqual(meta["etag"], f'"{sha256_bytes(cover_file.read_bytes())[:16]}"')
+
+    def test_local_bootstrap_honors_fts_tokenizer(self):
+        write(self.raw / "notes" / "n.md", "# Note\n\nPorter tokenized body.\n")
+        plan = self.tmp / "plan-tokenizer.yaml"
+        scan = run_cli([
+            "bootstrap", "--raw-dir", str(self.raw), "--stage-dir", str(self.stage),
+            "--plan", str(plan), "--state-dir", str(self.state_dir), "--force-plan", "--quiet",
+        ], env=self.env())
+        self.assertEqual(scan.returncode, 0, scan.stderr + scan.stdout)
+        apply = run_cli([
+            "bootstrap", "--raw-dir", str(self.raw), "--stage-dir", str(self.stage),
+            "--plan", str(plan), "--state-dir", str(self.state_dir),
+            "--apply", "--data-dir", str(self.data),
+            "--fts-tokenizer", "porter unicode61", "--quiet",
+        ], env=self.env())
+        self.assertEqual(apply.returncode, 0, apply.stderr + apply.stdout)
+        conn = self.target_sqlite()
+        try:
+            sql = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='chapters_fts'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn("porter unicode61", sql)
 
     def test_ingest_spillover_covers_rollback_and_sqlite_media_flags(self):
         work_a = self.stage / "novel-a"
@@ -483,6 +526,91 @@ class LocalCliTests(TempWorkspace):
         with self.assertRaises(CliError):
             restore_local_dir(bad, self.tmp / "bad-target")
         self.assertEqual(list(self.tmp.glob(".tmp-restore-*")), [])
+
+    def test_explicit_path_restore_fresh_force_and_failure_rollback(self):
+        target = LocalTarget(self.local_db, self.media)
+        src = self.tmp / "body.md"
+        src.write_bytes(b"new body")
+        target.r2_put("local", "chapters/book/body.md", src, content_type="text/markdown")
+        out = self.tmp / "explicit-backup"
+        backup_local(self.local_db, self.media, out)
+
+        # Fresh restore into separate --sqlite/--media-dir paths.
+        fresh_root = self.tmp / "fresh"
+        fresh_db = fresh_root / "lib.sqlite3"
+        fresh_media = fresh_root / "media"
+        restore_local_paths(out, fresh_db, fresh_media)
+        self.assertTrue(fresh_db.is_file())
+        self.assertEqual((fresh_media / "chapters/book/body.md").read_bytes(), b"new body")
+
+        # Existing target with uncheckpointed WAL rows and old media.
+        old_root = self.tmp / "old"
+        old_db = old_root / "old.sqlite3"
+        old_media = old_root / "media"
+        old_target = LocalTarget(old_db, old_media)
+        old_target.execute_sql("INSERT INTO tags (name) VALUES ('old-row')")
+        old_src = self.tmp / "old.txt"
+        old_src.write_bytes(b"old media")
+        old_target.r2_put("local", "old/file.txt", old_src, content_type="text/plain")
+        live = sqlite3.connect(str(old_db))
+        live.execute("PRAGMA journal_mode=WAL")
+        live.execute("PRAGMA wal_autocheckpoint=0")
+        live.execute("INSERT INTO tags (name) VALUES ('old-wal-row')")
+        live.commit()
+        try:
+            real_replace = os.replace
+
+            def fail_final_db(tmp_path, dest):
+                if Path(dest).resolve() == old_db.resolve() and Path(tmp_path).name.startswith(".tmp-restore-"):
+                    raise OSError("disk full")
+                return real_replace(tmp_path, dest)
+
+            with patch("lib.local_target.os.replace", side_effect=fail_final_db):
+                with self.assertRaises(CliError):
+                    restore_local_paths(out, old_db, old_media, force=True)
+            rows = {
+                row[0] for row in live.execute("SELECT name FROM tags WHERE name LIKE 'old-%'").fetchall()
+            }
+            self.assertEqual(rows, {"old-row", "old-wal-row"})
+            self.assertEqual((old_media / "old/file.txt").read_bytes(), b"old media")
+            self.assertFalse((old_media / "chapters").exists())
+            self.assertEqual(list(old_root.glob(".tmp-*")), [])
+            self.assertEqual(list(old_root.glob(".*.old-*")), [])
+        finally:
+            live.close()
+
+        restore_local_paths(out, old_db, old_media, force=True)
+        conn = sqlite3.connect(str(old_db))
+        try:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM tags WHERE name LIKE 'old-%'").fetchone()[0], 0
+            )
+        finally:
+            conn.close()
+        self.assertEqual((old_media / "chapters/book/body.md").read_bytes(), b"new body")
+        self.assertFalse((old_media / "old/file.txt").exists())
+
+    def test_manifest_rejects_traversal_and_case_variant_meta(self):
+        target = LocalTarget(self.local_db, self.media)
+        src = self.tmp / "body.md"
+        src.write_bytes(b"body")
+        target.r2_put("local", "chapters/book/body.md", src, content_type="text/markdown")
+        for i, bad_rel in enumerate((
+            "../escape",
+            "media/../escape",
+            "media/.META/file.json",
+            "media/.meta./file.json",
+            "media/a/../file.json",
+        )):
+            with self.subTest(rel=bad_rel):
+                out = self.tmp / f"bad-manifest-{i}"
+                backup_local(self.local_db, self.media, out)
+                manifest_path = out / LOCAL_BACKUP_MANIFEST
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest["files"][bad_rel] = manifest["files"]["serialstead.sqlite3"]
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaises(CliError):
+                    restore_local_dir(out, self.tmp / f"bad-target-{i}")
 
 
 if __name__ == "__main__":

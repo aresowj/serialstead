@@ -159,6 +159,7 @@ def make_local_target(args: argparse.Namespace, state: IngestState, out: Out) ->
         media_dir,
         bucket=bucket,
         verbose=bool(getattr(args, "verbose", False)),
+        fts_tokenizer=getattr(args, "fts_tokenizer", None),
     )
 
 

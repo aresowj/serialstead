@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -66,7 +67,9 @@ def validate_media_key(key: str) -> str:
     segments = key.split("/")
     if any(segment in ("", ".", "..") for segment in segments):
         raise CliError("invalid media key: empty, '.' or '..' path segment")
-    if segments[0] == META_DIR_NAME:
+    # Case-insensitive filesystems and Windows trailing dot/space trimming would
+    # alias variants like .META or ".meta." onto the reserved sidecar directory.
+    if segments[0].casefold().rstrip(" .") == META_DIR_NAME:
         raise CliError("invalid media key: '.meta' is reserved for object metadata")
     return key
 
@@ -74,10 +77,12 @@ def validate_media_key(key: str) -> str:
 def _resolve_media_paths(media_dir: Path, key: str) -> tuple[Path, Path]:
     validate_media_key(key)
     root = media_dir.expanduser().resolve()
+    meta_root = (root / META_DIR_NAME).resolve(strict=False)
     dest = (root / key).resolve(strict=False)
     if dest == root or not dest.is_relative_to(root):
         raise CliError("invalid media key: path escapes the media directory")
-    meta_root = (root / META_DIR_NAME).resolve(strict=False)
+    if dest == meta_root or dest.is_relative_to(meta_root):
+        raise CliError("invalid media key: '.meta' is reserved for object metadata")
     sidecar = (meta_root / f"{key}.json").resolve(strict=False)
     if not sidecar.is_relative_to(meta_root):
         raise CliError("invalid media key: metadata path escapes the media directory")
@@ -152,9 +157,9 @@ def _atomic_write_bytes(dest: Path, data: bytes) -> None:
         raise
 
 
-def _atomic_copy_with_digest(src: Path, dest: Path) -> str:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(dest.parent))
+def _stage_copy_with_digest(src: Path, parent: Path) -> tuple[Path, str]:
+    parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(parent))
     tmp = Path(tmp_name)
     digest = hashlib.sha256()
     try:
@@ -167,10 +172,44 @@ def _atomic_copy_with_digest(src: Path, dest: Path) -> str:
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(tmp, dest)
-        return digest.hexdigest()
+        return tmp, digest.hexdigest()
     except BaseException:
         _cleanup(tmp)
+        raise
+
+
+def _stage_bytes(parent: Path, data: bytes) -> Path:
+    parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        return tmp
+    except BaseException:
+        _cleanup(tmp)
+        raise
+
+
+def _backup_file(src: Path) -> Path:
+    """Copy an existing file to a private temp sibling for rollback."""
+    fd, backup_name = tempfile.mkstemp(prefix=".tmp-old-", dir=str(src.parent))
+    os.close(fd)
+    backup = Path(backup_name)
+    try:
+        backup.unlink()
+    except OSError:
+        pass
+    try:
+        try:
+            os.link(src, backup)
+        except OSError:
+            shutil.copy2(src, backup)
+        return backup
+    except BaseException:
+        _cleanup(backup)
         raise
 
 
@@ -216,6 +255,7 @@ class LocalTarget:
         bucket: str | None = "local",
         verbose: bool = False,
         migrations_dir: Path | str | None = None,
+        fts_tokenizer: str | None = None,
     ):
         self.db_path = Path(db_path).expanduser().resolve()
         self.media_dir = Path(media_dir).expanduser().resolve() if media_dir else None
@@ -226,6 +266,9 @@ class LocalTarget:
             if migrations_dir
             else Path(__file__).resolve().parents[2] / "migrations"
         )
+        if fts_tokenizer and not re.fullmatch(r"[A-Za-z0-9_ ]+", fts_tokenizer):
+            raise CliError(f"invalid FTS tokenizer: {fts_tokenizer!r}")
+        self.fts_tokenizer = fts_tokenizer or None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._ensure_schema()
 
@@ -260,22 +303,41 @@ class LocalTarget:
         if not self.migrations_dir.is_dir():
             raise CliError(f"migrations directory not found: {self.migrations_dir}")
         paths = sorted(self.migrations_dir.glob("*.sql"), key=lambda p: p.name)
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS d1_migrations ("
-            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
-            "name TEXT UNIQUE NOT NULL, "
-            "applied_at TEXT NOT NULL)"
-        )
-        # CREATE TABLE starts an implicit transaction in Python's sqlite3 only
-        # for DML; commit explicitly so BEGIN IMMEDIATE below is clean.
-        conn.commit()
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS d1_migrations ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "name TEXT UNIQUE NOT NULL, "
+                "applied_at TEXT NOT NULL)"
+            )
+            # CREATE TABLE starts an implicit transaction in Python's sqlite3 only
+            # for DML; commit explicitly so BEGIN IMMEDIATE below is clean.
+            conn.commit()
+        except sqlite3.Error as exc:
+            raise CliError(f"local migration setup failed: {exc}") from exc
         applied = {str(row["name"]) for row in conn.execute("SELECT name FROM d1_migrations")}
         for path in paths:
             if path.name in applied:
                 continue
-            statements = _split_sql_statements(path.read_text(encoding="utf-8"))
+            sql = path.read_text(encoding="utf-8")
+            if self.fts_tokenizer:
+                sql = re.sub(
+                    r"tokenize\s*=\s*'[^']*'",
+                    f"tokenize='{self.fts_tokenizer}'",
+                    sql,
+                )
+            statements = _split_sql_statements(sql)
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                # Re-check under the write lock: another process may have applied
+                # this migration while we waited for BEGIN IMMEDIATE.
+                row = conn.execute(
+                    "SELECT 1 FROM d1_migrations WHERE name = ?", (path.name,)
+                ).fetchone()
+                if row is not None:
+                    conn.commit()
+                    applied.add(path.name)
+                    continue
                 for stmt in statements:
                     conn.execute(stmt)
                 conn.execute(
@@ -283,8 +345,12 @@ class LocalTarget:
                     (path.name, utcnow()),
                 )
                 conn.commit()
+                applied.add(path.name)
             except sqlite3.Error as exc:
-                conn.rollback()
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
                 raise CliError(f"local migration failed for {path.name}: {exc}") from exc
 
     def _execute_script(self, sql: str, label: str) -> tuple[int, str, str]:
@@ -344,17 +410,50 @@ class LocalTarget:
         if not src.is_file():
             raise CliError(f"media file not found: {src}")
         dest, sidecar = _resolve_media_paths(self.media_dir, key)
+        payload_tmp: Path | None = None
+        sidecar_tmp: Path | None = None
+        backup: Path | None = None
+        payload_replaced = False
+        restore_failed = False
         try:
-            digest = _atomic_copy_with_digest(src, dest)
+            payload_tmp, digest = _stage_copy_with_digest(src, dest.parent)
+            ctype = content_type or "application/octet-stream"
+            meta = {"contentType": ctype, "etag": f'"{digest[:16]}"'}
+            data = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            sidecar_tmp = _stage_bytes(sidecar.parent, data)
+            if dest.exists():
+                backup = _backup_file(dest)
+            os.replace(payload_tmp, dest)
+            payload_tmp = None
+            payload_replaced = True
+            try:
+                os.replace(sidecar_tmp, sidecar)
+                sidecar_tmp = None
+            except OSError as exc:
+                # Restore the previous payload so the sidecar and object stay in sync.
+                if backup is not None:
+                    try:
+                        os.replace(backup, dest)
+                        backup = None
+                    except OSError:
+                        restore_failed = True
+                elif payload_replaced:
+                    _cleanup(dest)
+                raise CliError(f"cannot write media metadata for {key}: {exc}") from exc
+            if backup is not None:
+                _cleanup(backup)
+                backup = None
+        except CliError:
+            raise
         except OSError as exc:
             raise CliError(f"cannot write media object {key}: {exc}") from exc
-        ctype = content_type or "application/octet-stream"
-        payload = {"contentType": ctype, "etag": f'"{digest[:16]}"'}
-        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        try:
-            _atomic_write_bytes(sidecar, data)
-        except OSError as exc:
-            raise CliError(f"cannot write media metadata for {key}: {exc}") from exc
+        finally:
+            if payload_tmp is not None:
+                _cleanup(payload_tmp)
+            if sidecar_tmp is not None:
+                _cleanup(sidecar_tmp)
+            if backup is not None and not restore_failed:
+                _cleanup(backup)
 
 
 # ---- Local backup / restore ---------------------------------------------------
@@ -368,6 +467,9 @@ def _validate_manifest_rel(rel: str) -> Path:
         raise CliError(f"invalid backup manifest path: {rel!r}")
     if rel != DATA_DB_NAME and not (len(parts) >= 2 and parts[0] == DATA_MEDIA_NAME):
         raise CliError(f"invalid backup manifest path: {rel!r}")
+    if rel != DATA_DB_NAME and parts[1] != META_DIR_NAME:
+        if parts[1].casefold().rstrip(" .") == META_DIR_NAME:
+            raise CliError(f"invalid backup manifest path: {rel!r}")
     return Path(*parts)
 
 
@@ -586,25 +688,90 @@ def restore_local_paths(
     os.close(fd)
     tmp_db = Path(tmp_db_name)
     staging_media = Path(tempfile.mkdtemp(prefix=".tmp-restore-media-", dir=str(media_target.parent)))
+    media_backup: Path | None = None
+    media_installed = False
+    wal_backups: dict[Path, Path] = {}
     try:
         shutil.copy2(verified[DATA_DB_NAME], tmp_db)
         _fsync_file(tmp_db)
         media_files = _copy_verified_media(verified, staging_media)
-        _swap_dir(staging_media, media_target, force=force)
-        for suffix in ("-wal", "-shm"):
-            stale = Path(f"{db_target}{suffix}")
-            try:
-                stale.unlink()
-            except FileNotFoundError:
-                pass
-        os.replace(tmp_db, db_target)
+
+        # Park the old media directory instead of deleting it so a later
+        # failure can restore the previous target intact.
+        if media_target.exists():
+            media_backup = media_target.parent / f".{media_target.name}.old-{os.urandom(6).hex()}"
+            os.replace(media_target, media_backup)
+        try:
+            os.replace(staging_media, media_target)
+            media_installed = True
+        except BaseException:
+            if media_backup is not None and media_backup.exists() and not media_target.exists():
+                os.replace(media_backup, media_target)
+                media_backup = None
+            raise
+
+        # Move old WAL/SHM sidecars aside (never delete before the database
+        # replacement succeeds) and roll everything back if any step fails.
+        try:
+            for suffix in ("-wal", "-shm"):
+                stale = Path(f"{db_target}{suffix}")
+                if stale.exists():
+                    backup = stale.parent / f".{stale.name}.old-{os.urandom(6).hex()}"
+                    os.replace(stale, backup)
+                    wal_backups[stale] = backup
+            os.replace(tmp_db, db_target)
+        except BaseException:
+            for stale, backup in wal_backups.items():
+                try:
+                    os.replace(backup, stale)
+                except OSError:
+                    pass
+            wal_backups.clear()
+            if media_installed:
+                try:
+                    if media_target.is_dir():
+                        shutil.rmtree(media_target)
+                    else:
+                        _cleanup(media_target)
+                    if media_backup is not None and media_backup.exists():
+                        os.replace(media_backup, media_target)
+                        media_backup = None
+                except OSError:
+                    pass
+            raise
+
+        for backup in wal_backups.values():
+            _cleanup(backup)
+        wal_backups.clear()
+        if media_backup is not None:
+            if media_backup.is_dir():
+                shutil.rmtree(media_backup, ignore_errors=True)
+            else:
+                _cleanup(media_backup)
+            media_backup = None
         return {
             "data_dir": str(db_target.parent),
             "from_dir": str(backup_dir),
             "files": len(manifest.get("files") or {}),
             "media_files": media_files,
         }
-    except BaseException:
-        _cleanup(tmp_db)
-        shutil.rmtree(staging_media, ignore_errors=True)
+    except BaseException as exc:
+        if tmp_db.exists():
+            _cleanup(tmp_db)
+        if staging_media.exists():
+            shutil.rmtree(staging_media, ignore_errors=True)
+        if (
+            not media_installed
+            and media_backup is not None
+            and media_backup.exists()
+            and not media_target.exists()
+        ):
+            try:
+                os.replace(media_backup, media_target)
+            except OSError:
+                pass
+        if isinstance(exc, CliError):
+            raise
+        if isinstance(exc, OSError):
+            raise CliError(f"local restore failed: {exc}") from exc
         raise
