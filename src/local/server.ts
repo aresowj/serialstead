@@ -1,6 +1,5 @@
 import { mkdirSync } from "node:fs";
 import type { Server } from "node:http";
-import { once } from "node:events";
 import path from "node:path";
 import { serve } from "@hono/node-server";
 import worker from "../worker/index.ts";
@@ -15,10 +14,7 @@ import { FsR2Adapter } from "./r2.ts";
  * Local Node.js HTTP server wrapping the unchanged Cloudflare Worker app.
  */
 
-export interface LocalWorkerEnv extends Env {
-  APP_TAGLINE?: string;
-  USER_AGENT?: string;
-}
+export type LocalWorkerEnv = Env;
 
 export interface LocalExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
@@ -48,8 +44,6 @@ export function buildWorkerEnv(
     APP_NAME: config.appName,
     APP_SHORT_NAME: config.appShortName,
     CLI_TOKEN: config.cliToken,
-    APP_TAGLINE: config.appTagline,
-    USER_AGENT: config.userAgent,
   };
 
   if (config.authMode === "none") {
@@ -92,68 +86,70 @@ export async function startLocalServer(config: LocalConfig): Promise<LocalServer
   await migrateDatabase(dbPath, { migrationsDir: path.resolve(config.migrationsDir) });
 
   const d1 = new D1Adapter(dbPath);
-  const r2 = new FsR2Adapter(mediaDir);
-  const assets = new FsAssetsAdapter(path.resolve(config.publicDir));
-  const env = buildWorkerEnv(config, { db: d1, r2, assets });
-
-  const pending = new Set<Promise<void>>();
-  const ctx: LocalExecutionContext = {
-    waitUntil(promise: Promise<unknown>): void {
-      const tracked: Promise<void> = Promise.resolve(promise).then(
-        () => {
-          pending.delete(tracked);
-        },
-        (err) => {
-          pending.delete(tracked);
-          console.error("[serialstead] background task failed:", err);
-        },
-      );
-      pending.add(tracked);
-    },
-    passThroughOnException(): void {
-      // Node has no platform-level fallback response to trigger.
-    },
-  };
-
   let followTimer: NodeJS.Timeout | null = null;
-  let followInFlight: Promise<void> | null = null;
 
-  const triggerFollowTick = (): Promise<void> => {
-    if (followInFlight) return followInFlight;
-    followInFlight = (async () => {
-      try {
-        const before = new Set(pending);
-        const event = {
-          scheduledTime: Date.now(),
-          cron: `local-follow-${config.followIntervalHours}h`,
-        } as unknown as Parameters<typeof worker.scheduled>[0];
-        worker.scheduled(
-          event,
-          env as unknown as Parameters<typeof worker.scheduled>[1],
-          ctx as unknown as Parameters<typeof worker.scheduled>[2],
-        );
-        const tickPromises = [...pending].filter((task) => !before.has(task));
-        if (tickPromises.length > 0) await Promise.allSettled(tickPromises);
-      } catch (err) {
-        console.error("[serialstead] follow cron tick failed:", err);
-      } finally {
-        followInFlight = null;
-      }
-    })();
-    return followInFlight;
-  };
-
-  if (config.followIntervalHours > 0) {
-    const intervalMs = Math.max(1, Math.round(config.followIntervalHours * 3_600_000));
-    followTimer = setInterval(() => {
-      void triggerFollowTick();
-    }, intervalMs);
-    followTimer.unref();
-  }
-
-  let server: Server;
-  let port: number;
   try {
+    const r2 = new FsR2Adapter(mediaDir);
+    const assets = new FsAssetsAdapter(path.resolve(config.publicDir));
+    const env = buildWorkerEnv(config, { db: d1, r2, assets });
+
+    const pending = new Set<Promise<void>>();
+    const ctx: LocalExecutionContext = {
+      waitUntil(promise: Promise<unknown>): void {
+        const tracked: Promise<void> = Promise.resolve(promise).then(
+          () => {
+            pending.delete(tracked);
+          },
+          (err) => {
+            pending.delete(tracked);
+            console.error("[serialstead] background task failed:", err);
+          },
+        );
+        pending.add(tracked);
+      },
+      passThroughOnException(): void {
+        // Node has no platform-level fallback response to trigger.
+      },
+    };
+
+    let followInFlight: Promise<void> | null = null;
+
+    const triggerFollowTick = (): Promise<void> => {
+      if (followInFlight) return followInFlight;
+      const run = (async () => {
+        try {
+          const before = new Set(pending);
+          const event = {
+            scheduledTime: Date.now(),
+            cron: `local-follow-${config.followIntervalHours}h`,
+          } as unknown as Parameters<typeof worker.scheduled>[0];
+          worker.scheduled(
+            event,
+            env as unknown as Parameters<typeof worker.scheduled>[1],
+            ctx as unknown as Parameters<typeof worker.scheduled>[2],
+          );
+          const tickPromises = [...pending].filter((task) => !before.has(task));
+          if (tickPromises.length > 0) await Promise.allSettled(tickPromises);
+        } catch (err) {
+          console.error("[serialstead] follow cron tick failed:", err);
+        }
+      })();
+      followInFlight = run;
+      const clearIfCurrent = () => {
+        if (followInFlight === run) followInFlight = null;
+      };
+      run.then(clearIfCurrent, clearIfCurrent);
+      return run;
+    };
+
+    if (config.followIntervalHours > 0) {
+      const intervalMs = Math.max(1, Math.round(config.followIntervalHours * 3_600_000));
+      followTimer = setInterval(() => {
+        void triggerFollowTick();
+      }, intervalMs);
+      followTimer.unref();
+    }
+
     let actualPort = config.port;
     let httpServer: ReturnType<typeof serve> | null = null;
     await new Promise<void>((resolve, reject) => {
@@ -178,70 +174,92 @@ export async function startLocalServer(config: LocalConfig): Promise<LocalServer
       httpServer.once("error", onError);
     });
     if (!httpServer) throw new Error("Local HTTP server failed to start");
-    server = httpServer as unknown as Server;
-    port = actualPort;
-  } catch (err) {
-    if (followTimer) clearInterval(followTimer);
-    d1.checkpointAndClose();
-    throw err;
-  }
+    const server = httpServer as unknown as Server;
+    const port = actualPort;
 
-  let closePromise: Promise<void> | null = null;
+    let closePromise: Promise<void> | null = null;
 
-  const drainPending = async (): Promise<void> => {
-    const deadline = Date.now() + SHUTDOWN_DRAIN_TIMEOUT_MS;
-    while (pending.size > 0) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      let timer: NodeJS.Timeout | null = null;
-      const timeout = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, remaining);
-        timer.unref();
-      });
-      await Promise.race([Promise.allSettled([...pending]), timeout]);
-      if (timer) clearTimeout(timer);
-      if (Date.now() >= deadline) break;
-    }
-  };
-
-  const close = (): Promise<void> => {
-    if (closePromise) return closePromise;
-    closePromise = (async () => {
-      if (followTimer) {
-        clearInterval(followTimer);
-        followTimer = null;
+    const drainPending = async (): Promise<void> => {
+      const deadline = Date.now() + SHUTDOWN_DRAIN_TIMEOUT_MS;
+      while (pending.size > 0) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        let timer: NodeJS.Timeout | null = null;
+        const timeout = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remaining);
+          timer.unref();
+        });
+        await Promise.race([Promise.allSettled([...pending]), timeout]);
+        if (timer) clearTimeout(timer);
+        if (Date.now() >= deadline) break;
       }
-      await new Promise<void>((resolve) => {
+    };
+
+    const closeHttpServer = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        let settled = false;
+        let timer: NodeJS.Timeout | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          resolve();
+        };
+        timer = setTimeout(() => {
+          if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+          finish();
+        }, SHUTDOWN_DRAIN_TIMEOUT_MS);
         try {
           server.close((err) => {
             if (err && (err as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") {
               console.error("[serialstead] error closing HTTP server:", err);
             }
-            resolve();
+            finish();
           });
           if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") {
             console.error("[serialstead] error closing HTTP server:", err);
           }
-          resolve();
+          finish();
         }
       });
-      try {
-        await drainPending();
-      } finally {
-        d1.checkpointAndClose();
-      }
-    })();
-    return closePromise;
-  };
 
-  return {
-    server,
-    port,
-    host: config.host,
-    env,
-    triggerFollowTick,
-    close,
-  };
+    const close = (): Promise<void> => {
+      if (closePromise) return closePromise;
+      closePromise = (async () => {
+        if (followTimer) {
+          clearInterval(followTimer);
+          followTimer = null;
+        }
+        await closeHttpServer();
+        try {
+          await drainPending();
+        } finally {
+          d1.checkpointAndClose();
+        }
+      })();
+      return closePromise;
+    };
+
+    return {
+      server,
+      port,
+      host: config.host,
+      env,
+      triggerFollowTick,
+      close,
+    };
+  } catch (err) {
+    if (followTimer) {
+      clearInterval(followTimer);
+      followTimer = null;
+    }
+    try {
+      d1.checkpointAndClose();
+    } catch (closeErr) {
+      console.error("[serialstead] error closing database after startup failure:", closeErr);
+    }
+    throw err;
+  }
 }

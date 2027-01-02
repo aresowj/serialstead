@@ -21,10 +21,8 @@ export interface LocalConfig {
   cliToken?: string;
   appName?: string;
   appShortName?: string;
-  appTagline?: string;
   accessTeamDomain?: string;
   accessAud?: string;
-  userAgent?: string;
 }
 
 export type LocalConfigEnv = Record<string, string | undefined>;
@@ -34,6 +32,14 @@ function readEnv(env: LocalConfigEnv, key: string): string | undefined {
   if (value === undefined) return undefined;
   const trimmed = value.trim();
   return trimmed === "" ? undefined : trimmed;
+}
+
+function normalizeHost(raw: string | undefined): string {
+  if (raw === undefined) return "127.0.0.1";
+  let host = raw.trim();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1).trim();
+  if (!host) throw new Error("Invalid HOST: must not be empty");
+  return host;
 }
 
 export function isLoopbackHost(host: string): boolean {
@@ -70,17 +76,31 @@ function parseAuthMode(raw: string | undefined): AuthMode {
   throw new Error(`Invalid AUTH_MODE "${raw}": expected "none" or "access"`);
 }
 
+const FOLLOW_INTERVAL_DECIMAL = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+const MIN_FOLLOW_INTERVAL_HOURS = 1 / 3600;
+
 function parseFollowIntervalHours(raw: string | undefined): number {
   if (raw === undefined) return 0;
+  if (!FOLLOW_INTERVAL_DECIMAL.test(raw)) {
+    throw new Error(
+      `Invalid FOLLOW_INTERVAL_HOURS "${raw}": expected a non-negative decimal number of hours`,
+    );
+  }
   const hours = Number(raw);
-  if (!Number.isFinite(hours) || hours < 0) {
-    throw new Error(`Invalid FOLLOW_INTERVAL_HOURS "${raw}": expected a non-negative number`);
+  if (!Number.isFinite(hours)) {
+    throw new Error(`Invalid FOLLOW_INTERVAL_HOURS "${raw}": expected a finite number of hours`);
+  }
+  if (hours > 0 && hours < MIN_FOLLOW_INTERVAL_HOURS) {
+    throw new Error(
+      `Invalid FOLLOW_INTERVAL_HOURS "${raw}": minimum positive interval is ` +
+        `${MIN_FOLLOW_INTERVAL_HOURS} hours (1 second)`,
+    );
   }
   return hours;
 }
 
 export function parseLocalConfig(source: LocalConfigEnv = process.env): LocalConfig {
-  const host = readEnv(source, "HOST") ?? "127.0.0.1";
+  const host = normalizeHost(readEnv(source, "HOST"));
   const port = parsePort(readEnv(source, "PORT"));
   const dataDir = readEnv(source, "DATA_DIR") ?? "./data";
   const publicDir = readEnv(source, "PUBLIC_DIR") ?? "./public";
@@ -122,9 +142,7 @@ export function parseLocalConfig(source: LocalConfigEnv = process.env): LocalCon
     cliToken: readEnv(source, "CLI_TOKEN"),
     appName: readEnv(source, "APP_NAME"),
     appShortName: readEnv(source, "APP_SHORT_NAME"),
-    appTagline: readEnv(source, "APP_TAGLINE"),
     accessTeamDomain,
     accessAud,
-    userAgent: readEnv(source, "USER_AGENT"),
   };
 }

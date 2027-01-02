@@ -31,10 +31,12 @@ async function loadLocalServer() {
 
 const { startLocalServer } = await loadLocalServer();
 
-function tempDataDir(t) {
-  const dir = mkdtempSync(path.join(tmpdir(), "serialstead-server-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+function tempDataDir() {
+  return mkdtempSync(path.join(tmpdir(), "serialstead-server-"));
+}
+
+function removeTempDir(dir) {
+  rmSync(dir, { recursive: true, force: true });
 }
 
 function configFor(dataDir, env = {}) {
@@ -94,13 +96,23 @@ test("config defaults, validation and fail-closed bind guard", () => {
 
   assert.equal(parseLocalConfig({ FOLLOW_INTERVAL_HOURS: "0" }).followIntervalHours, 0);
   assert.equal(parseLocalConfig({ FOLLOW_INTERVAL_HOURS: "1.5" }).followIntervalHours, 1.5);
-  for (const value of ["-1", "-0.1", "NaN", "abc", "Infinity"]) {
+  assert.equal(parseLocalConfig({ FOLLOW_INTERVAL_HOURS: String(1 / 3600) }).followIntervalHours, 1 / 3600);
+  for (const value of ["-1", "-0.1", "NaN", "abc", "Infinity", "0x10", "1e-3", "0.0001"]) {
     assert.throws(() => parseLocalConfig({ FOLLOW_INTERVAL_HOURS: value }), /Invalid FOLLOW_INTERVAL_HOURS/);
   }
+
+  assert.equal(parseLocalConfig({ HOST: "[::1]" }).host, "::1");
+  assert.equal(parseLocalConfig({ HOST: " [::1] " }).host, "::1");
+  assert.throws(() => parseLocalConfig({ HOST: "[]" }), /Invalid HOST/);
 });
 
 test("bind guard refuses non-loopback start and warns when explicitly allowed", async (t) => {
-  const dir = tempDataDir(t);
+  const dir = tempDataDir();
+  let local = null;
+  t.after(async () => {
+    if (local) await local.close();
+    removeTempDir(dir);
+  });
   assert.throws(
     () => configFor(dir, { HOST: "0.0.0.0" }),
     /ALLOW_UNAUTHENTICATED_BIND/,
@@ -119,7 +131,6 @@ test("bind guard refuses non-loopback start and warns when explicitly allowed", 
   const warnings = [];
   const originalWarn = console.warn;
   console.warn = (...args) => warnings.push(args.map(String).join(" "));
-  let local = null;
   try {
     local = await startLocalServer(
       configFor(dir, { HOST: "0.0.0.0", ALLOW_UNAUTHENTICATED_BIND: "true", APP_NAME: "Local Bind Test" }),
@@ -128,7 +139,6 @@ test("bind guard refuses non-loopback start and warns when explicitly allowed", 
     console.warn = originalWarn;
   }
   assert.ok(local);
-  t.after(() => local.close());
   assert.ok(local.port > 0);
   assert.ok(
     warnings.some((line) => /non-loopback/.test(line) && /ALLOW_UNAUTHENTICATED_BIND=true/.test(line)),
@@ -139,18 +149,62 @@ test("bind guard refuses non-loopback start and warns when explicitly allowed", 
   assert.equal(health.r2, true);
 });
 
+test("bracketed IPv6 loopback HOST is normalized and binds when available", async (t) => {
+  assert.equal(parseLocalConfig({ HOST: "[::1]" }).host, "::1");
+  const dir = tempDataDir();
+  let local = null;
+  t.after(async () => {
+    if (local) await local.close();
+    removeTempDir(dir);
+  });
+  try {
+    local = await startLocalServer(configFor(dir, { HOST: "[::1]" }));
+  } catch (err) {
+    const code = err?.code;
+    if (["EADDRNOTAVAIL", "EAFNOSUPPORT", "ENETUNREACH", "EPROTONOSUPPORT", "EACCES"].includes(code)) {
+      t.skip(`IPv6 loopback unavailable: ${code}`);
+      return;
+    }
+    throw err;
+  }
+  assert.equal(local.host, "::1");
+  assert.ok(local.port > 0);
+  let healthRes;
+  try {
+    healthRes = await fetch(urlFor(local, "/api/health"));
+  } catch (err) {
+    const code = err?.cause?.code ?? err?.code;
+    if (["ECONNREFUSED", "EADDRNOTAVAIL", "ENETUNREACH"].includes(code)) {
+      t.skip(`IPv6 loopback not reachable: ${code}`);
+      return;
+    }
+    throw err;
+  }
+  assert.equal(healthRes.status, 200);
+  assert.equal((await healthRes.json()).ok, true);
+});
+
 test("AUTH_MODE=none bypasses Access and AUTH_MODE=access rejects unauthenticated requests while CLI_TOKEN works", async (t) => {
-  const openDir = tempDataDir(t);
-  const open = await startLocalServer(configFor(openDir, { APP_NAME: "Open Library" }));
-  t.after(() => open.close());
+  const openDir = tempDataDir();
+  let open = null;
+  t.after(async () => {
+    if (open) await open.close();
+    removeTempDir(openDir);
+  });
+  open = await startLocalServer(configFor(openDir, { APP_NAME: "Open Library" }));
   assert.equal(open.env.DEV_BYPASS_ACCESS, "true");
   assert.equal(open.env.ACCESS_TEAM_DOMAIN, "");
   const openWorks = await fetch(urlFor(open, "/api/works"));
   assert.equal(openWorks.status, 200);
   assert.ok(Array.isArray((await openWorks.json()).items));
 
-  const securedDir = tempDataDir(t);
-  const secured = await startLocalServer(
+  const securedDir = tempDataDir();
+  let secured = null;
+  t.after(async () => {
+    if (secured) await secured.close();
+    removeTempDir(securedDir);
+  });
+  secured = await startLocalServer(
     configFor(securedDir, {
       AUTH_MODE: "access",
       ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
@@ -158,7 +212,6 @@ test("AUTH_MODE=none bypasses Access and AUTH_MODE=access rejects unauthenticate
       CLI_TOKEN: "cli-secret",
     }),
   );
-  t.after(() => secured.close());
   assert.equal(secured.env.DEV_BYPASS_ACCESS, undefined);
   assert.equal(secured.env.ACCESS_TEAM_DOMAIN, "team.cloudflareaccess.com");
   assert.equal(secured.env.ACCESS_AUD, "local-aud");
@@ -189,9 +242,13 @@ test("AUTH_MODE=none bypasses Access and AUTH_MODE=access rejects unauthenticate
 });
 
 test("health, works CRUD/search and media upload/serving including SVG CSP sandbox", async (t) => {
-  const dir = tempDataDir(t);
-  const local = await startLocalServer(configFor(dir, { APP_NAME: "Local Test Library" }));
-  t.after(() => local.close());
+  const dir = tempDataDir();
+  let local = null;
+  t.after(async () => {
+    if (local) await local.close();
+    removeTempDir(dir);
+  });
+  local = await startLocalServer(configFor(dir, { APP_NAME: "Local Test Library" }));
 
   const healthRes = await fetch(urlFor(local, "/api/health"));
   assert.equal(healthRes.status, 200);
@@ -258,29 +315,59 @@ test("health, works CRUD/search and media upload/serving including SVG CSP sandb
   assert.deepEqual([...new Uint8Array(await pngRes.arrayBuffer())], [137, 80, 78, 71]);
 });
 
+function countPrepared(db) {
+  const originalPrepare = db.prepare.bind(db);
+  const state = { calls: 0 };
+  db.prepare = (...args) => {
+    state.calls += 1;
+    return originalPrepare(...args);
+  };
+  return state;
+}
+
 test("follow-cron is disabled by default and runs cleanly without overlapping when enabled", async (t) => {
-  const defaultDir = tempDataDir(t);
+  const defaultDir = tempDataDir();
+  let disabled = null;
+  t.after(async () => {
+    if (disabled) await disabled.close();
+    removeTempDir(defaultDir);
+  });
   const disabledConfig = configFor(defaultDir);
   assert.equal(disabledConfig.followIntervalHours, 0);
-  const disabled = await startLocalServer(disabledConfig);
-  t.after(() => disabled.close());
+  disabled = await startLocalServer(disabledConfig);
+  const disabledQueries = countPrepared(disabled.env.DB);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(disabledQueries.calls, 0, "disabled follow-cron does not tick automatically");
   await disabled.triggerFollowTick();
+  assert.ok(disabledQueries.calls >= 1, "manual tick queries the database");
   assert.equal((await fetch(urlFor(disabled, "/api/health"))).status, 200);
 
-  const enabledDir = tempDataDir(t);
-  const enabledConfig = configFor(enabledDir, { FOLLOW_INTERVAL_HOURS: "0.00005" });
+  const enabledDir = tempDataDir();
+  let enabled = null;
+  t.after(async () => {
+    if (enabled) await enabled.close();
+    removeTempDir(enabledDir);
+  });
+  const enabledConfig = configFor(enabledDir, { FOLLOW_INTERVAL_HOURS: String(1 / 3600) });
   assert.ok(enabledConfig.followIntervalHours > 0);
-  const enabled = await startLocalServer(enabledConfig);
-  t.after(() => enabled.close());
+  enabled = await startLocalServer(enabledConfig);
+  const enabledQueries = countPrepared(enabled.env.DB);
 
   // Concurrent manual ticks share the in-flight promise instead of overlapping.
   const first = enabled.triggerFollowTick();
   const second = enabled.triggerFollowTick();
   assert.equal(first, second, "follow ticks must never overlap");
   await first;
+  const afterManual = enabledQueries.calls;
+  assert.ok(afterManual >= 1, "manual tick queries the database");
 
-  // Let the unref'd interval fire at least once, then confirm the server is healthy.
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  // The unref'd interval fires one second later and issues another follow query.
+  const deadline = Date.now() + 3000;
+  while (enabledQueries.calls <= afterManual && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(enabledQueries.calls > afterManual, "follow-cron timer invoked a tick");
+
   const healthRes = await fetch(urlFor(enabled, "/api/health"));
   assert.equal(healthRes.status, 200);
   assert.equal((await healthRes.json()).ok, true);
@@ -299,8 +386,16 @@ test("bundled dist/local-server.mjs starts, serves health and exits 0 on SIGTERM
   });
   assert.ok(existsSync(bundlePath), "local server bundle exists");
 
-  const dir = tempDataDir(t);
-  const child = spawn(process.execPath, [bundlePath], {
+  const dir = tempDataDir();
+  let child = null;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await new Promise((resolve) => child.once("exit", resolve));
+    }
+    removeTempDir(dir);
+  });
+  child = spawn(process.execPath, [bundlePath], {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -328,10 +423,6 @@ test("bundled dist/local-server.mjs starts, serves health and exits 0 on SIGTERM
 
   const exited = new Promise((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }));
-  });
-
-  t.after(() => {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   });
 
   const port = await new Promise((resolve, reject) => {
