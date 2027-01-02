@@ -227,6 +227,38 @@ class LocalTargetUnitTests(unittest.TestCase):
                 LocalTarget(self.db, self.media)
         self.assertEqual(stat.S_IMODE(external.stat().st_mode), 0o755)
 
+    def test_portable_lock_fallback_works_and_rejects_symlink(self):
+        base = self.tmp / "portable-lock-base"
+        base.mkdir()
+        with patch("lib.local_target._POSIX_LOCK_DIR_FD", False), patch(
+            "lib.local_target.tempfile.gettempdir", return_value=str(base)
+        ):
+            target = LocalTarget(self.db, self.media)
+            target.execute_sql("INSERT INTO tags (name) VALUES ('portable')")
+            self.assertEqual(
+                target.query_json("SELECT COUNT(*) AS n FROM tags"), [{"n": 1}]
+            )
+
+        if not hasattr(os, "geteuid"):
+            return
+        outside = self.tmp / "portable-outside"
+        outside.mkdir()
+        os.chmod(outside, 0o755)
+        base2 = self.tmp / "portable-lock-base2"
+        base2.mkdir()
+        uid = os.geteuid() if hasattr(os, "geteuid") else os.environ.get("USERNAME", "user")
+        link = base2 / f"serialstead-locks-{uid}"
+        try:
+            os.symlink(outside, link)
+        except (OSError, NotImplementedError):
+            return
+        with patch("lib.local_target._POSIX_LOCK_DIR_FD", False), patch(
+            "lib.local_target.tempfile.gettempdir", return_value=str(base2)
+        ):
+            with self.assertRaises(CliError):
+                LocalTarget(self.db, self.media)
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o755)
+
     def test_sqlite_path_inside_or_equal_media_dir_is_rejected(self):
         media = self.tmp / "custom" / "media"
         media.mkdir(parents=True)

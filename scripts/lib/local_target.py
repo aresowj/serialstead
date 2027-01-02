@@ -72,6 +72,13 @@ def _lock_owned_by_user(st: os.stat_result) -> bool:
     return True if not callable(geteuid) else st.st_uid == geteuid()
 
 
+_POSIX_LOCK_DIR_FD = (
+    os.name == "posix"
+    and os.open in getattr(os, "supports_dir_fd", set())
+    and hasattr(os, "O_DIRECTORY")
+)
+
+
 def _open_lock_dir_fd(path: Path) -> int:
     flags = os.O_RDONLY
     flags |= getattr(os, "O_DIRECTORY", 0)
@@ -133,15 +140,52 @@ def _open_lock_file_fd(path: Path, dir_fd: int, name: str) -> int:
     return fd
 
 
+def _open_lock_file_portable(path: Path) -> int:
+    """Non-POSIX fallback without dir_fd/O_DIRECTORY/fchmod support."""
+    dir_path = path.parent
+    if dir_path.is_symlink():
+        raise CliError(f"unsafe local target lock directory: {dir_path}")
+    try:
+        dir_path.mkdir(parents=True, exist_ok=True)
+        st = dir_path.lstat()
+    except OSError as exc:
+        raise CliError(f"cannot prepare local target lock directory {dir_path}: {exc}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise CliError(f"unsafe local target lock directory: {dir_path}")
+    if not _lock_owned_by_user(st):
+        raise CliError(f"local target lock directory is not owned by this user: {dir_path}")
+    if path.is_symlink():
+        raise CliError(f"unsafe local target lock file: {path}")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(str(path), flags, 0o600)
+    except OSError as exc:
+        raise CliError(f"cannot open local target lock {path}: {exc}") from exc
+    try:
+        file_stat = os.fstat(fd)
+        if not stat.S_ISREG(file_stat.st_mode) or not _lock_owned_by_user(file_stat):
+            raise CliError(f"unsafe local target lock file: {path}")
+    except CliError:
+        os.close(fd)
+        raise
+    except OSError as exc:
+        os.close(fd)
+        raise CliError(f"cannot inspect local target lock {path}: {exc}") from exc
+    return fd
+
+
 @contextmanager
 def _target_lock(db_path: Path, *, exclusive: bool) -> Iterator[None]:
     """Coordinate CLI writers against backup/restore snapshots."""
     path = _lock_path_for_db(db_path)
-    dir_fd = _open_lock_dir_fd(path.parent)
-    try:
-        fd = _open_lock_file_fd(path, dir_fd, path.name)
-    finally:
-        os.close(dir_fd)
+    if _POSIX_LOCK_DIR_FD:
+        dir_fd = _open_lock_dir_fd(path.parent)
+        try:
+            fd = _open_lock_file_fd(path, dir_fd, path.name)
+        finally:
+            os.close(dir_fd)
+    else:  # pragma: no cover - Windows
+        fd = _open_lock_file_portable(path)
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
