@@ -1,0 +1,46 @@
+# Version control, CI and local secrets
+.git
+.github
+.gitignore
+.editorconfig
+.dev.vars*
+.deploy.vars*
+.env*
+.wrangler
+.wrangler.toml
+
+# Dependencies and build output (the builder stage recreates dist/)
+node_modules
+dist
+
+# Local library state and backups
+data
+raw
+canonical
+backup
+backups
+stage
+library
+out
+_sql
+_fake_r2
+*.sqlite*
+*.db
+*.bak
+
+# Not needed to build or run the server
+ios
+Pods
+DerivedData
+marketing
+demo
+tests
+docs
+scripts
+capacitor.config.ts
+wrangler*.json*
+schema.sql
+ingest_state.sqlite3*
+
+# Keep native/ (needed by npm ci), src/, public/, migrations/,
+# package.json, package-lock.json and tsconfig*.json.

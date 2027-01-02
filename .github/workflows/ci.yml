@@ -45,3 +45,11 @@ jobs:
           node demo/build.mjs
           node --test demo/test.mjs
           npx wrangler deploy --dry-run --config wrangler.demo.json
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image and run smoke test
+        run: bash scripts/docker_smoke_test.sh
