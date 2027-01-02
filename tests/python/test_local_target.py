@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -173,6 +174,10 @@ class LocalTargetUnitTests(unittest.TestCase):
             ".Meta/nested/file.json",
             ".meta./file.json",
             ".meta /file.json",
+            ".. /escape",
+            "a/.. /b",
+            ".../escape",
+            "a/... /b",
         ]
         for key in bad_keys:
             with self.subTest(key=key):
@@ -201,6 +206,21 @@ class LocalTargetUnitTests(unittest.TestCase):
         with self.assertRaises(CliError):
             target.r2_put("local", "meta-alias/pwn.json", src, content_type="text/plain")
         self.assertFalse((self.media / ".meta" / "pwn.json").exists())
+
+    def test_meta_directory_symlink_escape_is_rejected(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        self.media.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(outside, self.media / ".meta")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        target = LocalTarget(self.db, self.media)
+        src = self.tmp / "payload.bin"
+        src.write_bytes(b"payload")
+        with self.assertRaises(CliError):
+            target.r2_put("local", "chapters/book/body.md", src, content_type="text/markdown")
+        self.assertFalse((outside / "chapters").exists())
 
     def test_r2_put_writes_payload_and_exact_sidecar_metadata(self):
         target = LocalTarget(self.db, self.media)
@@ -646,6 +666,80 @@ class LocalCliTests(TempWorkspace):
         self.assertEqual((old_media / "chapters/book/body.md").read_bytes(), b"new body")
         self.assertFalse((old_media / "old/file.txt").exists())
 
+    def test_backup_and_restore_reject_overlapping_paths(self):
+        target = LocalTarget(self.local_db, self.media)
+        src = self.tmp / "body.md"
+        src.write_bytes(b"body")
+        target.r2_put("local", "chapters/book/body.md", src, content_type="text/markdown")
+
+        # Backup into the media tree or the live data dir is refused.
+        with self.assertRaises(CliError):
+            backup_local(self.local_db, self.media, self.media / "nested")
+        self.assertFalse((self.media / "nested").exists())
+        with self.assertRaises(CliError):
+            backup_local(self.local_db, self.media, self.data, force=True)
+        self.assertTrue(self.local_db.is_file())
+        self.assertTrue((self.media / "chapters/book/body.md").is_file())
+
+        # Backup kept inside the restore target is refused without deleting it.
+        inside_backup = self.data / "backup"
+        backup_local(self.local_db, self.media, inside_backup)
+        with self.assertRaises(CliError):
+            restore_local_dir(inside_backup, self.data, force=True)
+        self.assertTrue((inside_backup / LOCAL_BACKUP_MANIFEST).is_file())
+        self.assertTrue(self.local_db.is_file())
+
+        # Explicit-path restore refuses a backup inside the replaced media tree.
+        good_backup = self.tmp / "good-backup"
+        backup_local(self.local_db, self.media, good_backup)
+        nested_backup = self.media / "nested-backup"
+        shutil.copytree(good_backup, nested_backup)
+        with self.assertRaises(CliError):
+            restore_local_paths(nested_backup, self.local_db, self.media, force=True)
+        self.assertTrue((nested_backup / LOCAL_BACKUP_MANIFEST).is_file())
+        self.assertTrue((self.media / "chapters/book/body.md").is_file())
+
+    def test_restore_handles_stale_journal_sidecar(self):
+        source = LocalTarget(self.local_db, self.media)
+        src = self.tmp / "body.md"
+        src.write_bytes(b"new body")
+        source.r2_put("local", "chapters/book/body.md", src, content_type="text/markdown")
+        out = self.tmp / "journal-backup"
+        backup_local(self.local_db, self.media, out)
+
+        old_root = self.tmp / "old-journal"
+        old_db = old_root / "old.sqlite3"
+        old_media = old_root / "media"
+        old = LocalTarget(old_db, old_media)
+        old.execute_sql("INSERT INTO tags (name) VALUES ('old-row')")
+        journal = Path(f"{old_db}-journal")
+        journal.write_bytes(b"hot journal")
+        with self.assertRaises(CliError):
+            restore_local_paths(out, old_db, old_media, force=False)
+
+        real_replace = os.replace
+
+        def fail_final_db(tmp_path, dest):
+            if Path(dest).resolve() == old_db.resolve() and Path(tmp_path).name.startswith(".tmp-restore-"):
+                raise OSError("disk full")
+            return real_replace(tmp_path, dest)
+
+        with patch("lib.local_target.os.replace", side_effect=fail_final_db):
+            with self.assertRaises(CliError):
+                restore_local_paths(out, old_db, old_media, force=True)
+        self.assertEqual(journal.read_bytes(), b"hot journal")
+        conn = sqlite3.connect(str(old_db))
+        try:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM tags WHERE name='old-row'").fetchone()[0], 1
+            )
+        finally:
+            conn.close()
+
+        restore_local_paths(out, old_db, old_media, force=True)
+        self.assertFalse(journal.exists())
+        self.assertEqual((old_media / "chapters/book/body.md").read_bytes(), b"new body")
+
     def test_manifest_rejects_traversal_and_case_variant_meta(self):
         target = LocalTarget(self.local_db, self.media)
         src = self.tmp / "body.md"
@@ -657,6 +751,8 @@ class LocalCliTests(TempWorkspace):
             "media/.META/file.json",
             "media/.meta./file.json",
             "media/a/../file.json",
+            "media/.. /escape",
+            "media/.../escape",
         )):
             with self.subTest(rel=bad_rel):
                 out = self.tmp / f"bad-manifest-{i}"

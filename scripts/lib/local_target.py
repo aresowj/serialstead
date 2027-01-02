@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -45,23 +46,53 @@ LOCAL_BACKUP_VERSION = 1
 
 
 # ---- Locking ------------------------------------------------------------------
+def _lock_dir() -> Path:
+    uid = os.getuid() if hasattr(os, "getuid") else os.environ.get("USERNAME", "user")
+    path = Path(tempfile.gettempdir()) / f"serialstead-locks-{uid}"
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if hasattr(os, "getuid") and (path.lstat().st_mode & 0o077):
+            os.chmod(path, 0o700)
+        dir_stat = path.lstat()
+    except OSError as exc:
+        raise CliError(f"cannot prepare local target lock directory {path}: {exc}") from exc
+    if not stat.S_ISDIR(dir_stat.st_mode):
+        raise CliError(f"unsafe local target lock directory: {path}")
+    if hasattr(os, "getuid"):
+        if dir_stat.st_uid != os.getuid():
+            raise CliError(f"local target lock directory is not owned by this user: {path}")
+        if dir_stat.st_mode & 0o077:
+            raise CliError(f"local target lock directory is not private: {path}")
+    return path
+
+
 def _lock_path_for_db(db_path: Path) -> Path:
-    """Stable lock path outside the data tree (safe across dir replacement)."""
+    """Stable per-user lock path outside the data tree."""
     resolved = str(Path(db_path).expanduser().resolve())
     digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:24]
-    lock_dir = Path(tempfile.gettempdir()) / "serialstead-locks"
-    return lock_dir / f"{digest}.lock"
+    return _lock_dir() / f"{digest}.lock"
 
 
 @contextmanager
 def _target_lock(db_path: Path, *, exclusive: bool) -> Iterator[None]:
     """Coordinate CLI writers against backup/restore snapshots."""
     path = _lock_path_for_db(db_path)
+    flags = os.O_CREAT | os.O_RDWR
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(str(path), flags, 0o600)
     except OSError as exc:
         raise CliError(f"cannot open local target lock {path}: {exc}") from exc
+    if hasattr(os, "getuid"):
+        try:
+            st = os.fstat(fd)
+        except OSError as exc:
+            os.close(fd)
+            raise CliError(f"cannot inspect local target lock {path}: {exc}") from exc
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            os.close(fd)
+            raise CliError(f"unsafe local target lock file: {path}")
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
@@ -117,8 +148,13 @@ def validate_media_key(key: str) -> str:
     if key.startswith("/"):
         raise CliError("invalid media key: must be relative")
     segments = key.split("/")
-    if any(segment in ("", ".", "..") for segment in segments):
-        raise CliError("invalid media key: empty, '.' or '..' path segment")
+    # Windows trims trailing dots/spaces, which can alias traversal or .meta
+    # names during filesystem operations.
+    for segment in segments:
+        if segment in ("", ".", "..") or segment.endswith((".", " ")):
+            raise CliError("invalid media key: empty, '.' or '..' path segment or trailing dot/space")
+        if segment.rstrip(" .") in ("", ".", ".."):
+            raise CliError("invalid media key: empty, '.' or '..' path segment")
     # Case-insensitive filesystems and Windows trailing dot/space trimming would
     # alias variants like .META or ".meta." onto the reserved sidecar directory.
     if segments[0].casefold().rstrip(" .") == META_DIR_NAME:
@@ -130,6 +166,8 @@ def _resolve_media_paths(media_dir: Path, key: str) -> tuple[Path, Path]:
     validate_media_key(key)
     root = media_dir.expanduser().resolve()
     meta_root = (root / META_DIR_NAME).resolve(strict=False)
+    if meta_root != root / META_DIR_NAME or meta_root.parent != root:
+        raise CliError("invalid media directory: '.meta' must not be a symlink")
     dest = (root / key).resolve(strict=False)
     if dest == root or not dest.is_relative_to(root):
         raise CliError("invalid media key: path escapes the media directory")
@@ -540,6 +578,11 @@ def _validate_manifest_rel(rel: str) -> Path:
     parts = rel.split("/")
     if any(part in ("", ".", "..") for part in parts):
         raise CliError(f"invalid backup manifest path: {rel!r}")
+    for part in parts:
+        if part.endswith((".", " ")):
+            raise CliError(f"invalid backup manifest path: {rel!r}")
+        if part.rstrip(" .").casefold() in ("", ".", ".."):
+            raise CliError(f"invalid backup manifest path: {rel!r}")
     if rel != DATA_DB_NAME and not (len(parts) >= 2 and parts[0] == DATA_MEDIA_NAME):
         raise CliError(f"invalid backup manifest path: {rel!r}")
     if rel != DATA_DB_NAME and parts[1] != META_DIR_NAME:
@@ -650,6 +693,21 @@ def _backup_local_locked(
         raise CliError(f"local database not found: {source_db}")
     if source_media is not None and source_media.exists() and not source_media.is_dir():
         raise CliError(f"media path is not a directory: {source_media}")
+    source_root = source_db.parent
+    if source_root.is_relative_to(target):
+        raise CliError(
+            "backup output must not be or contain the live data directory",
+            hint="Choose --out-dir outside the --data-dir tree.",
+        )
+    if source_media is not None and (
+        target == source_media
+        or target.is_relative_to(source_media)
+        or source_media.is_relative_to(target)
+    ):
+        raise CliError(
+            "backup output must not overlap the media directory",
+            hint="Choose --out-dir outside the media directory and its children.",
+        )
     if target.exists():
         if not target.is_dir():
             raise CliError(f"backup output is not a directory: {target}")
@@ -741,6 +799,15 @@ def _restore_local_dir_locked(from_dir: Path, data_dir: Path, *, force: bool = F
     backup_dir = Path(from_dir).expanduser().resolve()
     manifest, verified = verify_local_backup(backup_dir)
     target = Path(data_dir).expanduser().resolve()
+    if (
+        backup_dir == target
+        or backup_dir.is_relative_to(target)
+        or target.is_relative_to(backup_dir)
+    ):
+        raise CliError(
+            "backup directory must not overlap the restore target",
+            hint="Choose --from-dir outside the --data-dir tree.",
+        )
     if target.exists():
         if not target.is_dir():
             raise CliError(f"restore target is not a directory: {target}")
@@ -801,10 +868,22 @@ def _restore_local_paths_locked(
     manifest, verified = verify_local_backup(backup_dir)
     db_target = Path(sqlite_path).expanduser().resolve()
     media_target = Path(media_dir).expanduser().resolve()
+    if (
+        db_target == backup_dir
+        or db_target.is_relative_to(backup_dir)
+        or backup_dir == media_target
+        or backup_dir.is_relative_to(media_target)
+        or media_target.is_relative_to(backup_dir)
+    ):
+        raise CliError(
+            "backup directory must not overlap the restore targets",
+            hint="Choose --from-dir outside the target database and media directory.",
+        )
     has_content = (
         db_target.exists()
         or Path(f"{db_target}-wal").exists()
         or Path(f"{db_target}-shm").exists()
+        or Path(f"{db_target}-journal").exists()
         or (media_target.exists() and media_target.is_dir() and any(media_target.iterdir()))
     )
     if has_content and not force:
@@ -845,7 +924,7 @@ def _restore_local_paths_locked(
         # Move old WAL/SHM sidecars aside (never delete before the database
         # replacement succeeds) and roll everything back if any step fails.
         try:
-            for suffix in ("-wal", "-shm"):
+            for suffix in ("-wal", "-shm", "-journal"):
                 stale = Path(f"{db_target}{suffix}")
                 if stale.exists():
                     backup = stale.parent / f".{stale.name}.old-{os.urandom(6).hex()}"
