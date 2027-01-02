@@ -6,6 +6,8 @@
   "description": "A private, versioned, raw-text archive for web-native serials — self-hosted on Cloudflare Workers + D1 + R2",
   "scripts": {
     "build:ui": "python3 scripts/build_ui.py",
+    "build:local": "esbuild src/local/index.ts --bundle --platform=node --format=esm --target=node24 --outfile=dist/local-server.mjs",
+    "serve": "npm run build:local && node dist/local-server.mjs",
     "build:app": "python3 scripts/build_ui.py --app",
     "cap:sync": "capacitor sync",
     "check:ui": "python3 scripts/build_ui.py --check",
@@ -34,7 +36,8 @@
     "wrangler": "^4.0.0"
   },
   "dependencies": {
-    "hono": "^4.13.20",
-    "@serialstead/native": "file:native/serialstead-native"
+    "@hono/node-server": "^2.2.0",
+    "@serialstead/native": "file:native/serialstead-native",
+    "hono": "^4.13.20"
   }
 }
